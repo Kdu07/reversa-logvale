@@ -48,6 +48,10 @@ export interface ReturnRow {
   reshipLabelPath?: string | null
   /** DANFE anexada no Reenvio (PDF em `reship-files`). */
   reshipDanfePath?: string | null
+  /** NF de devolução gerada pela integração Millenium (docs/MILLENIUM.md):
+   *  quando true, o modal de decisão não exige o anexo do XML. Só é
+   *  calculado nas pendências (getClientReturnsAction). */
+  milleniumAuto?:  boolean
   decision:       ReturnDecision | null
   decidedAt:      string | null
   decidedByType:  DecisionSource | null
@@ -113,6 +117,7 @@ export async function getClientReturnsAction(
       .select(
         `id, identifier_type, access_key, postal_code, logistics_code, illegible_token,
          rv, item_count, damaged_item_count, mismatched_item_count, mismatch_description, received_at, decision_deadline_from, depositor_id, final_customer_name,
+         return_invoice_xml_url,
          depositors!depositor_id(razao_social, cnpj, no_decision_deadline),
          return_photos(storage_path, photo_type, position)`,
         { count: 'exact' },
@@ -199,10 +204,13 @@ export async function getClientReturnsAction(
         depositorId:    r.depositor_id,
         depositorName:  dep?.razao_social ?? null,
         finalCustomerName: r.final_customer_name ?? null,
-        returnInvoiceXmlPath: null, // pendentes ainda não têm decisão/XML de devolução
+        // O worker Millenium pode preencher a NF de devolução antes da decisão
+        returnInvoiceXmlPath: r.return_invoice_xml_url ?? null,
         reshipEnabled:  isReshipDepositor(dep?.cnpj, env.reshipDepositorCnpjs),
         noDecisionDeadline: dep?.no_decision_deadline === true,
         deadlineFrom:   r.decision_deadline_from ?? r.received_at,
+        milleniumAuto:
+          env.milleniumEnabled && !!r.access_key && dep?.cnpj === env.milleniumDepositorCnpj,
         decision:       null,
         decidedAt:      null,
         decidedByType:  null,
@@ -358,6 +366,25 @@ async function isReshipAllowedReturn(
   return isReshipDepositor(dep?.cnpj, env.reshipDepositorCnpjs)
 }
 
+/**
+ * Elegível à NF de devolução automática (integração Millenium): devolução do
+ * depositante configurado, identificada por chave de acesso. Revalidado no
+ * servidor — a flag `milleniumAuto` da row é só para a UI.
+ */
+async function isMilleniumAutoReturn(
+  supabase: ReturnType<typeof createClient>,
+  returnId: string,
+): Promise<boolean> {
+  if (!env.milleniumEnabled) return false
+  const { data } = await supabase
+    .from('returns')
+    .select('access_key, depositors!depositor_id(cnpj)')
+    .eq('id', returnId)
+    .single()
+  const dep = data?.depositors as unknown as { cnpj: string } | null
+  return Boolean(data?.access_key && dep?.cnpj === env.milleniumDepositorCnpj)
+}
+
 export async function submitDecisionAction(
   payload: SubmitPayload,
 ): Promise<{ ok: true } | { error: string }> {
@@ -380,7 +407,10 @@ export async function submitDecisionAction(
         return { error: 'Reenvio não está disponível para este depositante.' }
       }
     } else if (payload.decision !== 'store_for_handling' && !payload.returnInvoiceXmlPath) {
-      return { error: 'XML da NF de devolução é obrigatório para esta decisão.' }
+      // Sem anexo só quando a NF de devolução vem da integração Millenium
+      if (!(await isMilleniumAutoReturn(supabase, payload.returnId))) {
+        return { error: 'XML da NF de devolução é obrigatório para esta decisão.' }
+      }
     }
 
     const update: Record<string, unknown> = {
@@ -394,10 +424,11 @@ export async function submitDecisionAction(
       update.reship_label_url = payload.reshipLabelPath
       update.reship_danfe_url = payload.reshipDanfePath
     } else {
-      update.return_invoice_xml_url = payload.returnInvoiceXmlPath
+      // Nunca gravar null aqui: o worker Millenium pode já ter preenchido a coluna.
       // Chave da NF de devolução para os relatórios (best-effort: XML ilegível
       // não bloqueia a decisão — fica só sem a chave)
       if (payload.returnInvoiceXmlPath) {
+        update.return_invoice_xml_url = payload.returnInvoiceXmlPath
         const key = await readReturnInvoiceKey(supabase, payload.returnInvoiceXmlPath)
         if (key) update.return_invoice_key = key
       }

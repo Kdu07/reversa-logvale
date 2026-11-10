@@ -7,6 +7,7 @@
 | `auto-decision-job` | A cada hora | SQL puro via pg_cron |
 | `warning-email-job` | A cada hora | Edge Function + pg_cron |
 | `photo-cleanup-job` | Diário (02:00 UTC) | Edge Function + pg_cron |
+| `millenium-return-invoice-job` | A cada 10 min | Edge Function + pg_cron (via relay de IP fixo — `docs/MILLENIUM.md`) |
 
 ---
 
@@ -37,6 +38,7 @@ supabase link --project-ref <PROJECT_REF>
 ```bash
 supabase functions deploy warning-email
 supabase functions deploy photo-cleanup
+supabase functions deploy millenium-return-invoice
 ```
 
 ### Configurar Secrets
@@ -57,6 +59,17 @@ supabase secrets set \
 > **Escopo OAuth:** a função pede `https://mail.google.com/` — o mesmo escopo que o Nodemailer do app usa e o único liberado para o client ID na *Domain-Wide Delegation* do Google Admin. Pedir um escopo fora dessa lista (ex.: `gmail.send`) faz o Google responder **403 "Requested client not authorized"** e nenhum aviso sai — foi o que aconteceu de jun/2026 a nov/2026. A função responde **500** (`oauth_token`, `smtp_auth` ou `{"sent":N,"failed":M}`) quando algo falha; confira em `select status_code, content from net._http_response order by created desc` (retenção ~6h).
 
 > As variáveis `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` são injetadas automaticamente pelo runtime Supabase.
+
+A `millenium-return-invoice` tem secrets próprios (relay de IP fixo + credencial do ERP — ver `docs/MILLENIUM.md`). **Sem eles a function loga `disabled` e não faz nada** — pode ser deployada antes do go-live sem risco:
+
+```bash
+supabase secrets set \
+  MILLENIUM_RELAY_URL=https://relay.<dominio> \
+  MILLENIUM_RELAY_TOKEN=<token gerado pelo setup.sh no VPS> \
+  MILLENIUM_BASIC_AUTH=<base64 de usuario:senha do ERP> \
+  MILLENIUM_DEPOSITOR_CNPJ=<CNPJ da Forever Liss, 14 dígitos> \
+  MILLENIUM_SINCE=<data de corte ISO, ex.: 2026-09-01>
+```
 
 ---
 
@@ -90,6 +103,20 @@ SELECT cron.schedule(
     );
   $$
 );
+
+-- millenium-return-invoice: a cada 10 minutos (o polling do XML acontece
+-- entre execuções — ver docs/MILLENIUM.md)
+SELECT cron.schedule(
+  'millenium-return-invoice-job',
+  '*/10 * * * *',
+  $$
+    SELECT net.http_post(
+      url     := 'https://<PROJECT_REF>.supabase.co/functions/v1/millenium-return-invoice',
+      headers := '{"Content-Type":"application/json","Authorization":"Bearer <SERVICE_ROLE_KEY>"}'::jsonb,
+      body    := '{}'::jsonb
+    );
+  $$
+);
 ```
 
 > O `PROJECT_REF` está na URL do seu projeto Supabase: `https://supabase.com/dashboard/project/<PROJECT_REF>`.  
@@ -115,7 +142,7 @@ LIMIT 20;
 ## 5. Monitorar Logs das Edge Functions
 
 - Supabase Dashboard → **Edge Functions** → selecione a função → **Logs**
-- Logs estruturados com prefixo `[warning-email]` e `[photo-cleanup]` para filtragem fácil
+- Logs estruturados com prefixo `[warning-email]`, `[photo-cleanup]` e `[millenium]` para filtragem fácil
 
 ---
 
@@ -133,6 +160,12 @@ curl -X POST \
   https://<PROJECT_REF>.supabase.co/functions/v1/photo-cleanup \
   -H "Authorization: Bearer <SERVICE_ROLE_KEY>" \
   -H "Content-Type: application/json"
+
+# millenium-return-invoice (responde {"disabled":true} enquanto os secrets não existirem)
+curl -X POST \
+  https://<PROJECT_REF>.supabase.co/functions/v1/millenium-return-invoice \
+  -H "Authorization: Bearer <SERVICE_ROLE_KEY>" \
+  -H "Content-Type: application/json"
 ```
 
 ---
@@ -142,4 +175,5 @@ curl -X POST \
 ```sql
 SELECT cron.unschedule('warning-email-job');
 SELECT cron.unschedule('photo-cleanup-job');
+SELECT cron.unschedule('millenium-return-invoice-job');
 ```

@@ -68,6 +68,9 @@ verify_jwt = true
 [functions.photo-cleanup]
 verify_jwt = true
 
+[functions.millenium-return-invoice]
+verify_jwt = true
+
 # ─── Studio (interface local) ────────────────────────────────────────────────
 [studio]
 enabled = true

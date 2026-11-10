@@ -47,7 +47,11 @@ export function DecisionModal({ row, decision, onClose, onSuccess }: DecisionMod
     return () => clearTimeout(id)
   }, [countdown])
 
-  const xmlRequired    = needsXml(decision)
+  const showXmlSection = needsXml(decision)
+  // NF de devolução automática (integração Millenium): anexo vira opcional —
+  // o worker preenche return_invoice_xml_url; anexar aqui é um override manual.
+  const autoInvoice    = row.milleniumAuto === true
+  const xmlRequired    = showXmlSection && !autoInvoice
   const isReship       = decision === 'reship'
   const canConfirm     = countdown === 0 && !isSubmitting
     && (!xmlRequired || xmlFile !== null)
@@ -92,7 +96,7 @@ export function DecisionModal({ row, decision, onClose, onSuccess }: DecisionMod
       }
     }
 
-    if (xmlRequired && xmlFile) {
+    if (showXmlSection && xmlFile) {
       const supabase = createClient()
       const path     = `decisions/${row.id}/${Date.now()}.xml`
       const { error: uploadError } = await supabase.storage
@@ -182,10 +186,20 @@ export function DecisionModal({ row, decision, onClose, onSuccess }: DecisionMod
           )}
         </div>
 
-        {xmlRequired && (
+        {showXmlSection && (
           <div className="space-y-1">
+            {autoInvoice && (
+              <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm leading-relaxed text-blue-900">
+                {row.returnInvoiceXmlPath
+                  ? 'A NF de devolução já foi gerada automaticamente pela integração com o ERP do depositante — não é necessário anexar.'
+                  : 'A NF de devolução será gerada automaticamente pela integração com o ERP do depositante — não é necessário anexar.'}
+              </div>
+            )}
             <label className="text-sm font-medium text-foreground">
-              XML da NF de Devolução <span className="text-destructive">*</span>
+              XML da NF de Devolução{' '}
+              {autoInvoice
+                ? <span className="text-muted-foreground font-normal">(opcional)</span>
+                : <span className="text-destructive">*</span>}
             </label>
             <input
               ref={inputRef}

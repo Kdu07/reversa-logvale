@@ -92,6 +92,12 @@ export const env = {
     .split(',')
     .map((c) => c.replace(/\D/g, ''))
     .filter((c) => c.length === 14),
+  // Millenium (ERP Forever Liss) — NF de devolução automática. O app só precisa do
+  // CNPJ do depositante para marcar a elegibilidade (modal de decisão sem anexo);
+  // a busca do XML roda na Edge Function millenium-return-invoice via relay de IP
+  // fixo. Ausente => tudo segue no fluxo manual. Ver docs/MILLENIUM.md.
+  milleniumDepositorCnpj: (process.env.MILLENIUM_DEPOSITOR_CNPJ ?? '').replace(/\D/g, '') || undefined,
+  milleniumEnabled: Boolean((process.env.MILLENIUM_DEPOSITOR_CNPJ ?? '').replace(/\D/g, '')),
   mailEnabled: Boolean(
     process.env.SMTP_HOST && (
       // senha de app (SMTP_USER + SMTP_PASS) …
