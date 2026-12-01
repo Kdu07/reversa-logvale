@@ -1,0 +1,2 @@
+# Scripts e configs do relay rodam no Linux: CRLF quebra o bash/systemd.
+infra/millenium-relay/** text eol=lf

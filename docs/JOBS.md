@@ -65,7 +65,7 @@ A `millenium-return-invoice` tem secrets próprios (relay de IP fixo + credencia
 ```bash
 supabase secrets set \
   MILLENIUM_RELAY_URL=https://relay.<dominio> \
-  MILLENIUM_RELAY_TOKEN=<token gerado pelo setup.sh no VPS> \
+  MILLENIUM_RELAY_TOKEN=<token gerado pelo setup.sh no Lightsail> \
   MILLENIUM_BASIC_AUTH=<base64 de usuario:senha do ERP> \
   MILLENIUM_DEPOSITOR_CNPJ=<CNPJ da Forever Liss, 14 dígitos> \
   MILLENIUM_SINCE=<data de corte ISO, ex.: 2026-09-01>

@@ -1,6 +1,8 @@
 # Caddyfile do relay Millenium — TLS automático (Let's Encrypt).
-# O setup.sh substitui RELAY_DOMAIN pelo domínio real (ex.: relay.logvale.com.br)
-# e instala este arquivo em /etc/caddy/Caddyfile.
+# O setup.sh extrai o bloco abaixo, troca RELAY_DOMAIN pelo domínio real
+# (ex.: relay.logvale.com.br) e o grava em /etc/caddy/Caddyfile entre os
+# marcadores "# >>> millenium-relay" / "# <<< millenium-relay" — sem mexer em
+# outros sites de um Caddy que já exista na instância.
 RELAY_DOMAIN {
 	reverse_proxy 127.0.0.1:8080
 }

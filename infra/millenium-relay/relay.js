@@ -2,8 +2,8 @@
 /**
  * Relay de IP fixo para a API Millenium (ERP Forever Liss) — docs/MILLENIUM.md.
  *
- * Roda num VPS Oracle (IP reservado, allowlistado pela TI da Forever Liss)
- * atrás do Caddy (TLS). A Edge Function millenium-return-invoice chama
+ * Roda numa instância AWS Lightsail (Static IP, allowlistado pela TI da
+ * Forever Liss) atrás do Caddy (TLS). A Edge Function millenium-return-invoice chama
  * POST /forward e este processo reexecuta a request no ERP com o método
  * real — inclusive o GET **com body** do CONSULTAXMLDEV, que fetch/undici
  * recusam mas o http.request nativo aceita.

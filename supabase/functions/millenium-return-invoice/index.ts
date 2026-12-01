@@ -49,10 +49,13 @@ Deno.serve(async (_req) => {
   }
   const cfg: MilleniumRelayConfig = { relayUrl: RELAY_URL, relayToken: RELAY_TOKEN, basicAuth: BASIC_AUTH }
 
+  // Só o depositante ativo: desde a migration 027 o CNPJ de um depositante
+  // inativo pode ser reusado, então pode haver mais de uma linha com ele.
   const { data: depositor, error: depErr } = await supabase
     .from('depositors')
     .select('id')
     .eq('cnpj', DEPOSITOR_CNPJ)
+    .eq('active', true)
     .single()
   if (depErr || !depositor) {
     console.error(`[millenium] depositante CNPJ ${DEPOSITOR_CNPJ} não encontrado:`, depErr?.message)

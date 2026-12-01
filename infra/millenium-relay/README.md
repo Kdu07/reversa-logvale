@@ -1,4 +1,4 @@
-# Relay Millenium — VPS Oracle (IP fixo)
+# Relay Millenium — AWS Lightsail (IP fixo)
 
 Relay HTTP fino que dá à integração Millenium (Forever Liss) um **IP de saída
 fixo e allowlistado** — a TI da Forever Liss só aceita consultas de IPs
@@ -10,27 +10,62 @@ liberados, e nem Vercel nem Supabase têm IP de saída fixo. A visão completa
 | Arquivo | Papel |
 |---|---|
 | `relay.js` | Servidor Node (zero deps): `POST /forward` autenticado → reexecuta no ERP (inclusive GET com body) |
-| `Caddyfile` | TLS automático; `RELAY_DOMAIN` é substituído pelo `setup.sh` |
+| `Caddyfile` | Bloco do site com TLS automático; `RELAY_DOMAIN` é substituído pelo `setup.sh` |
 | `millenium-relay.service` | Unit systemd (restart automático, hardening básico) |
-| `setup.sh` | Provisiona tudo num Ubuntu 22.04/24.04 (Node, Caddy, serviço, iptables) |
+| `setup.sh` | Provisiona num Ubuntu 22.04/24.04 (Node, Caddy, serviço) sem atropelar o que já roda na instância |
+
+Os arquivos desta pasta são versionados com fim de linha **LF**
+(`.gitattributes`) — com CRLF o `bash` do Linux quebra no `setup.sh`.
 
 ## Provisionamento (resumo — detalhes no docs/MILLENIUM.md)
 
-1. VM Oracle Always Free (Ubuntu 24.04) com **Reserved Public IP**.
-2. Security List/NSG: ingress TCP **80 + 443**.
-3. DNS: `A relay.<domínio>` → IP reservado.
-4. Na VM:
+1. **Static IP**: Lightsail → *Networking* → *Create static IP* → anexar à
+   instância. É esse IP que a TI libera (grátis enquanto anexado).
+2. **Firewall** da instância (*Networking* → *IPv4 Firewall*): HTTP **80** e
+   HTTPS **443** (o 80 é para o desafio ACME do Let's Encrypt).
+3. **DNS**: `A relay.<domínio>` → Static IP.
+4. Na instância:
 
    ```bash
-   scp -r infra/millenium-relay ubuntu@<IP>:~ && ssh ubuntu@<IP>
+   scp -r infra/millenium-relay ubuntu@<STATIC_IP>:~ && ssh ubuntu@<STATIC_IP>
    cd millenium-relay && chmod +x setup.sh
-   sudo ./setup.sh relay.<domínio>
+   sudo ./setup.sh relay.<domínio> [http://<host-do-erp>:6017]
    ```
 
-   O token impresso no final vira o secret `MILLENIUM_RELAY_TOKEN` no Supabase.
+   O token impresso no final vira o secret `MILLENIUM_RELAY_TOKEN` no Supabase;
+   o script também mostra o IP de saída (tem que ser o Static IP).
 5. Smoke test: `curl https://relay.<domínio>/healthz` → `{"ok":true}`.
    Um `/forward` responderá `502 upstream_unreachable` até a TI liberar o IP.
-6. Enviar o **IP reservado** à TI da Forever Liss.
+
+Para trocar o destino do ERP depois (ex.: a TI confirmou outro host):
+`sudo ./setup.sh relay.<domínio> http://<novo-host>:6017` — o token é mantido.
+
+## Servidor web já existente
+
+O `setup.sh` convive com o que já roda na instância:
+
+- **Caddy já instalado** (outros sites): o script não sobrescreve o
+  `/etc/caddy/Caddyfile` — insere/atualiza só o bloco entre os marcadores
+  `# >>> millenium-relay` / `# <<< millenium-relay` (com backup `.bak.<data>`)
+  e valida a config antes do reload.
+- **nginx/Apache em 80/443** (ex.: blueprints Bitnami): o script aborta.
+  Configure o proxy no servidor existente e rode
+  `sudo SKIP_CADDY=1 ./setup.sh relay.<domínio>` para instalar só o serviço.
+  Exemplo nginx (certificado via `certbot --nginx -d relay.<domínio>`):
+
+  ```nginx
+  server {
+      server_name relay.<domínio>;
+      location / {
+          proxy_pass http://127.0.0.1:8080;
+          proxy_set_header Host $host;
+          proxy_read_timeout 60s;
+      }
+      # listen 443 ssl; + certificados — adicionados pelo certbot
+  }
+  ```
+
+O relay em si escuta só em `127.0.0.1:8080`, então não conflita com nada exposto.
 
 ## Contrato do `/forward`
 
@@ -39,7 +74,7 @@ POST /forward
 X-Relay-Token:   <RELAY_TOKEN>
 X-Target-Method: GET | POST
 X-Target-Path:   /api/MILLENIUM!TRQ_FACIL...   (prefixo obrigatório)
-Authorization:   Basic <credencial do ERP — repassada, não fica no VPS>
+Authorization:   Basic <credencial do ERP — repassada, não fica na instância>
 Content-Type:    application/json
 
 {"IDNFE":"<chave de acesso>"}
