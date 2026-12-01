@@ -32,8 +32,10 @@ Os arquivos desta pasta são versionados com fim de linha **LF**
    sudo ./setup.sh relay.<domínio> [http://<host-do-erp>:6017]
    ```
 
-   O token impresso no final vira o secret `MILLENIUM_RELAY_TOKEN` no Supabase;
-   o script também mostra o IP de saída (tem que ser o Static IP).
+   O token fica em `/etc/millenium-relay.env` (modo 600, não é impresso) e vira
+   o secret `MILLENIUM_RELAY_TOKEN` no Supabase; o script mostra o IP de saída
+   (tem que ser o Static IP). Variáveis opcionais: `RELAY_PORT` (padrão 8787),
+   `CADDY_BIND`, `SKIP_CADDY=1` — ver o cabeçalho do `setup.sh`.
 5. Smoke test: `curl https://relay.<domínio>/healthz` → `{"ok":true}`.
    Um `/forward` responderá `502 upstream_unreachable` até a TI liberar o IP.
 
@@ -57,7 +59,7 @@ O `setup.sh` convive com o que já roda na instância:
   server {
       server_name relay.<domínio>;
       location / {
-          proxy_pass http://127.0.0.1:8080;
+          proxy_pass http://127.0.0.1:8787;
           proxy_set_header Host $host;
           proxy_read_timeout 60s;
       }
@@ -65,7 +67,13 @@ O `setup.sh` convive com o que já roda na instância:
   }
   ```
 
-O relay em si escuta só em `127.0.0.1:8080`, então não conflita com nada exposto.
+- **80/443 ocupadas só numa interface** (ex.: `tailscale serve` na `:80` da
+  `tailscale0`): o Caddy não consegue abrir `0.0.0.0:80`, então o script
+  detecta e põe `bind <IP da interface principal>` no bloco do site — é para
+  esse IP privado que o Lightsail encaminha o tráfego do Static IP.
+
+O relay em si escuta só em `127.0.0.1:8787` (a 8080 costuma estar ocupada —
+ex.: filebrowser), então não conflita com nada exposto.
 
 ## Contrato do `/forward`
 

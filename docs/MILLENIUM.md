@@ -40,7 +40,7 @@ pg_cron (*/10 min) ──► Edge Function millenium-return-invoice (Deno, servi
                             ▼
                        Caddy :443 (TLS automático) ── Lightsail, Static IP
                             ▼
-                       relay.js 127.0.0.1:8080 (Node nativo, valida token, trava destino)
+                       relay.js 127.0.0.1:8787 (Node nativo, valida token, trava destino)
                             │  HTTP :6017 (Basic repassado; GET com body)
                             ▼
                        ERP Millenium (MILLENIUM_TARGET — ver "Endpoint do ERP")
@@ -132,7 +132,7 @@ XML que o worker já gravou. Tratativa e Reenvio seguem as regras de sempre.
   é reservado para "não alcancei o ERP" (é o que se vê até a TI liberar o IP).
 - Caddy na frente faz TLS automático (Let's Encrypt) — o trecho app→relay é
   HTTPS; o trecho relay→ERP é HTTP puro (limitação do lado deles).
-- O relay escuta só em `127.0.0.1:8080` e o `setup.sh` convive com o que já
+- O relay escuta só em `127.0.0.1:8787` e o `setup.sh` convive com o que já
   roda na instância (ver `infra/millenium-relay/README.md`, "Servidor web já
   existente").
 
@@ -165,7 +165,7 @@ XML que o worker já gravou. Tratativa e Reenvio seguem as regras de sempre.
    domínio estiver).
 5. **Na instância**: copiar `infra/millenium-relay/` e rodar
    `sudo ./setup.sh relay.<domínio> [http://<host-do-erp>:6017]` — instala Node e
-   Caddy se faltarem, cria o serviço, gera o `RELAY_TOKEN` (impresso no final;
+   Caddy se faltarem, cria o serviço, gera o `RELAY_TOKEN` (não é impresso;
    vira o secret `MILLENIUM_RELAY_TOKEN`) e mostra o IP de saída, que tem que
    ser o Static IP. O token fica só em `/etc/millenium-relay.env` (modo 600).
 6. **Smoke test**: `curl https://relay.<domínio>/healthz` deve responder

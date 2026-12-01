@@ -16,14 +16,15 @@
  * POST de emissão NÃO chegou e pode repetir com segurança).
  *
  * Env (via /etc/millenium-relay.env): RELAY_TOKEN, MILLENIUM_TARGET
- * (ex.: http://45.189.93.80:6017), PORT (default 8080). Zero deps.
+ * (ex.: http://45.189.93.80:6017), PORT (default 8787 — a 8080 costuma
+ * estar ocupada por outros serviços). Zero deps.
  */
 'use strict'
 
 const http = require('http')
 const crypto = require('crypto')
 
-const PORT = Number(process.env.PORT || 8080)
+const PORT = Number(process.env.PORT || 8787)
 const TOKEN = process.env.RELAY_TOKEN
 const TARGET = process.env.MILLENIUM_TARGET
 const PATH_PREFIX = process.env.ALLOWED_PATH_PREFIX || '/api/MILLENIUM!TRQ_FACIL'
