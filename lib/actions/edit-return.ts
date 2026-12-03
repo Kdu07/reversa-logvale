@@ -6,12 +6,16 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { getCurrentUser } from '@/lib/supabase/get-current-user'
 import {
   diffReturnEdit,
+  emissionLockMessage,
+  emissionLockedChanges,
   normalizeReturnEdit,
   type ReturnEditChange,
   type ReturnEditCurrent,
   type ReturnEditInput,
 } from '@/lib/return-edit'
 import { depositorCnpjs, type DepositorCnpjSource } from '@/lib/depositor-cnpjs'
+import { foreverDepositorFor } from '@/lib/forever-flow'
+import { readForeverSettings } from '@/lib/forever-settings'
 import type { AuthUser, ReturnStatus } from '@/types'
 
 /**
@@ -19,6 +23,11 @@ import type { AuthUser, ReturnStatus } from '@/types'
  * gerente (/admin/devolucoes). Operador só edita enquanto aguarda decisão;
  * gerente edita em qualquer status. Cada edição grava o antes/depois em
  * `return_edits` (migration 022).
+ *
+ * Fluxo Forever (028/030): pedida a NF de devolução ao ERP, a identificação/
+ * chave, o depositante e o nº de itens / Caixa vazia / Não corresponde travam
+ * (`emissionLockedChanges`); e trocar para o depositante do fluxo não pergunta
+ * pelo prazo de 72h, que lá não existe.
  */
 
 const EDITABLE_COLUMNS =
@@ -53,6 +62,12 @@ export interface EditReturnData {
   depositorId:        string | null
   finalCustomerName:  string | null
   depositors:         EditDepositorOption[]
+  /** Fluxo Forever: quando a NF de devolução foi pedida ao ERP (trava a chave,
+   *  o depositante e os itens); null = ainda não pedida. */
+  invoiceRequestedAt: string | null
+  /** Depositante que põe esta devolução no fluxo Forever (sem prazo de 72h);
+   *  null = nenhum. */
+  foreverDepositorId: string | null
 }
 
 export interface ReturnEditEntry {
@@ -79,6 +94,10 @@ function canEdit(isManager: boolean, status: ReturnStatus): boolean {
 const OPERATOR_STATUS_ERROR =
   'Esta devolução já foi decidida pelo cliente — só o gerente pode editá-la.'
 
+const CHANGED_MESSAGE =
+  'A devolução mudou enquanto você editava (foi decidida ou teve a NF de devolução pedida ao ERP). ' +
+  'Reabra a edição e confira.'
+
 export async function getEditReturnDataAction(
   returnId: string,
 ): Promise<{ data: EditReturnData } | { error: string }> {
@@ -87,22 +106,24 @@ export async function getEditReturnDataAction(
     if ('error' in g) return g
 
     const supabase = createClient()
-    const [{ data: r, error }, { data: deps, error: depErr }] = await Promise.all([
+    const [{ data: r, error }, { data: deps, error: depErr }, forever] = await Promise.all([
       supabase
         .from('returns')
-        .select(`id, status, received_at, decision_deadline_from, ${EDITABLE_COLUMNS}`)
+        .select(`id, status, received_at, decision_deadline_from, return_invoice_requested_at, ${EDITABLE_COLUMNS}`)
         .eq('id', returnId)
         .single(),
       supabase
         .from('depositors')
         .select('id, razao_social, cnpj, active, no_decision_deadline, depositor_cnpjs(cnpj)')
         .order('razao_social'),
+      readForeverSettings(supabase),
     ])
     if (error || !r) return { error: error?.message ?? 'Devolução não encontrada.' }
     if (depErr) return { error: depErr.message }
 
     const row = r as unknown as ReturnEditCurrent & {
       id: string; status: ReturnStatus; received_at: string; decision_deadline_from: string | null
+      return_invoice_requested_at: string | null
     }
     if (!canEdit(g.isManager, row.status)) return { error: OPERATOR_STATUS_ERROR }
 
@@ -138,6 +159,8 @@ export async function getEditReturnDataAction(
         depositorId:       row.depositor_id,
         finalCustomerName: row.final_customer_name,
         depositors,
+        invoiceRequestedAt: row.return_invoice_requested_at ?? null,
+        foreverDepositorId: foreverDepositorFor(forever, row.received_at),
       },
     }
   } catch (err) {
@@ -156,17 +179,25 @@ export async function updateReturnAction(
     const supabase = createClient()
     const { data: r, error: fetchErr } = await supabase
       .from('returns')
-      .select(`id, status, ${EDITABLE_COLUMNS}`)
+      .select(`id, status, received_at, return_invoice_requested_at, ${EDITABLE_COLUMNS}`)
       .eq('id', returnId)
       .single()
     if (fetchErr || !r) return { error: fetchErr?.message ?? 'Devolução não encontrada.' }
 
-    const current = r as unknown as ReturnEditCurrent & { status: ReturnStatus }
+    const current = r as unknown as ReturnEditCurrent & {
+      status: ReturnStatus; received_at: string; return_invoice_requested_at: string | null
+    }
     if (!canEdit(g.isManager, current.status)) return { error: OPERATOR_STATUS_ERROR }
 
     const normalized = normalizeReturnEdit(input, current)
     if ('error' in normalized) return normalized
     const { patch } = normalized
+
+    // Fluxo Forever: o que a emissão da NF de devolução usou não muda mais.
+    const lockedChanges = emissionLockedChanges(current, patch)
+    if (current.return_invoice_requested_at && lockedChanges.length) {
+      return { error: emissionLockMessage(lockedChanges) }
+    }
 
     // Depositantes envolvidos: nomes para o histórico + validação do novo.
     const depIds = Array.from(
@@ -197,8 +228,15 @@ export async function updateReturnAction(
     // Troca de depositante aguardando decisão: quem edita decide se o prazo
     // de 72h do novo cliente reinicia agora ou segue contando do recebimento.
     const depositorChanged = (current.depositor_id ?? null) !== (patch.depositor_id ?? null)
+    // O fluxo Forever não tem prazo (quem decide é o operador, depois da NF).
+    let intoForever = false
+    if (depositorChanged && patch.depositor_id) {
+      const forever = await readForeverSettings(supabase)
+      intoForever = foreverDepositorFor(forever, current.received_at) === patch.depositor_id
+    }
     const asksDeadline =
       depositorChanged && current.status === 'awaiting_decision' && !!patch.depositor_id && newDepositorHasDeadline
+      && !intoForever
     if (asksDeadline && input.restartDeadline === null) {
       return { error: 'Escolha se o prazo de 72h do cliente reinicia ou continua do recebimento.' }
     }
@@ -215,11 +253,17 @@ export async function updateReturnAction(
       update.warning_sent_at        = null
     }
 
-    const { error: updErr } = await supabase.from('returns').update(update).eq('id', returnId)
+    let query = supabase.from('returns').update(update).eq('id', returnId)
+    // Corrida com o worker: se a emissão for pedida entre a leitura e o
+    // update, a troca de chave/depositante/itens não passa.
+    if (lockedChanges.length) query = query.is('return_invoice_requested_at', null)
+    const { data: updated, error: updErr } = await query.select('id')
     if (updErr) {
       if (updErr.code === '23505') return { error: `Já existe outra devolução com o RV "${patch.rv}".` }
       return { error: updErr.message }
     }
+    // 0 linhas: a trava acima ou o RLS (decidida no meio do caminho) barrou.
+    if (!updated || updated.length === 0) return { error: CHANGED_MESSAGE }
 
     const { error: logErr } = await supabase.from('return_edits').insert({
       return_id:          returnId,

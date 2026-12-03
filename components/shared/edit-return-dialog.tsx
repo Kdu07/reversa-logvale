@@ -9,6 +9,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
 import { accessKeyEmitterCnpj, normalizeAccessKey } from '@/lib/access-key'
+import { formatDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { MISMATCH_DESCRIPTION_MAX } from '@/lib/item-mismatch'
 import {
@@ -31,6 +32,16 @@ const FIELD_CLASS =
   'h-9 w-full rounded-md border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring'
 
 const DEADLINE_MS = 72 * 60 * 60 * 1000
+
+/** Estado dos produtos gravado, como o diálogo o representa. */
+function conditionOf(d: EditReturnData): Condition {
+  return (
+    d.itemCount === 0           ? 'empty'      :
+    d.mismatchedItemCount       ? 'mismatched' :
+    d.damagedItemCount === null ? 'unrated'    :
+    d.damagedItemCount > 0      ? 'damaged'    : 'good'
+  )
+}
 
 function formatRemaining(deadlineFrom: string): string {
   const ms = new Date(deadlineFrom).getTime() + DEADLINE_MS - Date.now()
@@ -85,12 +96,7 @@ export function EditReturnDialog({ returnId, onClose, onSaved }: Props) {
       setLogistics(d.logisticsCode ?? '')
       setDepositorId(d.depositorId ?? '')
       setItemCount(String(d.itemCount))
-      setCondition(
-        d.itemCount === 0           ? 'empty'      :
-        d.mismatchedItemCount       ? 'mismatched' :
-        d.damagedItemCount === null ? 'unrated'    :
-        d.damagedItemCount > 0      ? 'damaged' : 'good',
-      )
+      setCondition(conditionOf(d))
       setDamaged(d.damagedItemCount && d.damagedItemCount > 0 ? String(d.damagedItemCount) : '')
       setMismatched(d.mismatchedItemCount ? String(d.mismatchedItemCount) : '')
       setMismatchDesc(d.mismatchDescription ?? '')
@@ -101,9 +107,21 @@ export function EditReturnDialog({ returnId, onClose, onSaved }: Props) {
 
   const selectedDepositor = data?.depositors.find((d) => d.id === depositorId) ?? null
   const depositorChanged  = !!data && (data.depositorId ?? '') !== depositorId
+  // Fluxo Forever: sem prazo de 72h — quem decide é o operador, depois da NF.
+  const intoForever = !!data && depositorChanged && !!depositorId && depositorId === data.foreverDepositorId
   const asksDeadline =
     !!data && depositorChanged && data.status === 'awaiting_decision'
-    && !!selectedDepositor && !selectedDepositor.noDecisionDeadline
+    && !!selectedDepositor && !selectedDepositor.noDecisionDeadline && !intoForever
+
+  // Fluxo Forever: pedida a NF de devolução ao ERP, o que a emissão usou trava
+  // (o servidor recusa igual — emissionLockedChanges).
+  const locked   = !!data?.invoiceRequestedAt
+  const original = data ? conditionOf(data) : 'good'
+  function conditionAllowed(c: Condition): boolean {
+    if (!locked || c === original) return true
+    // Só Bom ↔ Avaria: não mexe no nº de itens nem no "não corresponde".
+    return (c === 'good' || c === 'damaged') && (original === 'good' || original === 'damaged' || original === 'unrated')
+  }
 
   const cleanKey = normalizeAccessKey(accessKey)
   const cnpjMismatch = useMemo(() => {
@@ -173,6 +191,16 @@ export function EditReturnDialog({ returnId, onClose, onSaved }: Props) {
           <p className="py-6 text-center text-sm text-muted-foreground">Carregando…</p>
         ) : (
           <div className="space-y-5 py-1">
+            {locked && data.invoiceRequestedAt && (
+              <Alert className="border-sky-500/40 bg-sky-500/10">
+                <AlertDescription className="text-xs">
+                  A NF de devolução foi pedida ao ERP em {formatDate(data.invoiceRequestedAt)}. A identificação
+                  e a chave, o depositante, o nº de itens e os estados Caixa vazia / Produto não corresponde
+                  não podem mais mudar. RV, CEP/código, Bom/Avaria e cliente final seguem editáveis.
+                </AlertDescription>
+              </Alert>
+            )}
+
             {/* RV */}
             <div className="space-y-1.5">
               <Label htmlFor="edit-rv">RV</Label>
@@ -187,6 +215,7 @@ export function EditReturnDialog({ returnId, onClose, onSaved }: Props) {
                   id="edit-identifier"
                   className={FIELD_CLASS}
                   value={identifierType}
+                  disabled={locked}
                   onChange={(e) => setIdentifier(e.target.value as IdentifierType)}
                 >
                   {IDENTIFIER_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
@@ -221,6 +250,7 @@ export function EditReturnDialog({ returnId, onClose, onSaved }: Props) {
                   id="edit-key"
                   inputMode="numeric"
                   value={accessKey}
+                  disabled={locked}
                   onChange={(e) => setAccessKey(e.target.value)}
                   placeholder="44 dígitos"
                   className="font-mono text-xs"
@@ -238,6 +268,7 @@ export function EditReturnDialog({ returnId, onClose, onSaved }: Props) {
                 id="edit-depositor"
                 className={FIELD_CLASS}
                 value={depositorId}
+                disabled={locked}
                 onChange={(e) => { setDepositorId(e.target.value); setRestart(null) }}
               >
                 <option value="">— Sem depositante —</option>
@@ -249,6 +280,11 @@ export function EditReturnDialog({ returnId, onClose, onSaved }: Props) {
                     O CNPJ emitente da chave de acesso não é o CNPJ deste depositante. Confira antes de salvar.
                   </AlertDescription>
                 </Alert>
+              )}
+              {intoForever && data.status === 'awaiting_decision' && (
+                <p className="text-xs text-muted-foreground">
+                  Fluxo Forever: sem prazo de 72h — a Logvale decide depois que a NF de devolução ficar pronta.
+                </p>
               )}
             </div>
 
@@ -288,12 +324,13 @@ export function EditReturnDialog({ returnId, onClose, onSaved }: Props) {
             <div className="space-y-2">
               <p id="edit-condition-label" className="text-sm font-medium leading-none">Itens e estado dos produtos</p>
               <div role="group" aria-labelledby="edit-condition-label" className="grid grid-cols-3 gap-2">
-                <ConditionButton label="Bom"         selected={condition === 'good'}    selectedClass="border-green-500 bg-green-100 text-green-800" onClick={() => chooseCondition('good')} />
-                <ConditionButton label="Avaria"      selected={condition === 'damaged'} selectedClass="border-amber-500 bg-amber-100 text-amber-800" onClick={() => chooseCondition('damaged')} />
-                <ConditionButton label="Caixa vazia" selected={condition === 'empty'}   selectedClass="border-slate-500 bg-slate-100 text-slate-800" onClick={() => chooseCondition('empty')} />
+                <ConditionButton label="Bom"         selected={condition === 'good'}    disabled={!conditionAllowed('good')}    selectedClass="border-green-500 bg-green-100 text-green-800" onClick={() => chooseCondition('good')} />
+                <ConditionButton label="Avaria"      selected={condition === 'damaged'} disabled={!conditionAllowed('damaged')} selectedClass="border-amber-500 bg-amber-100 text-amber-800" onClick={() => chooseCondition('damaged')} />
+                <ConditionButton label="Caixa vazia" selected={condition === 'empty'}   disabled={!conditionAllowed('empty')}   selectedClass="border-slate-500 bg-slate-100 text-slate-800" onClick={() => chooseCondition('empty')} />
                 <ConditionButton
                   label="Produto não corresponde"
                   selected={condition === 'mismatched'}
+                  disabled={!conditionAllowed('mismatched')}
                   selectedClass="border-violet-500 bg-violet-100 text-violet-800"
                   onClick={() => chooseCondition('mismatched')}
                   className="col-span-3"
@@ -312,7 +349,7 @@ export function EditReturnDialog({ returnId, onClose, onSaved }: Props) {
                     min={1}
                     step={1}
                     value={itemCount}
-                    disabled={condition === 'empty'}
+                    disabled={condition === 'empty' || locked}
                     onChange={(e) => setItemCount(e.target.value)}
                   />
                 </div>
@@ -343,6 +380,7 @@ export function EditReturnDialog({ returnId, onClose, onSaved }: Props) {
                       max={countOk ? count : undefined}
                       step={1}
                       value={mismatched}
+                      disabled={locked}
                       aria-invalid={!mismatchedOk}
                       onChange={(e) => setMismatched(e.target.value)}
                     />
@@ -400,16 +438,18 @@ export function EditReturnDialog({ returnId, onClose, onSaved }: Props) {
 }
 
 function ConditionButton({
-  label, selected, selectedClass, onClick, className,
-}: { label: string; selected: boolean; selectedClass: string; onClick: () => void; className?: string }) {
+  label, selected, selectedClass, onClick, className, disabled,
+}: { label: string; selected: boolean; selectedClass: string; onClick: () => void; className?: string; disabled?: boolean }) {
   return (
     <button
       type="button"
       aria-pressed={selected}
+      disabled={disabled}
       onClick={onClick}
       className={cn(
         'h-10 rounded-md border-2 px-2 text-sm font-semibold transition-colors ease-quint',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        'disabled:cursor-not-allowed disabled:opacity-50',
         selected ? selectedClass : 'border-border text-foreground hover:bg-muted/50',
         className,
       )}

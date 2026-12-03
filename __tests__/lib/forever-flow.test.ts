@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
-  AWAITING_FLOW_STAGES, FLOW_STAGES, FOREVER_DECISIONS, canDecideForever, foreverXmlRule, healthAlert,
-  isFlowStage, isForeverDecision, minutesUntil, nfReasonLabel, operatorStageDetail,
-  type MilleniumHealth,
+  AWAITING_FLOW_STAGES, FLOW_STAGES, FOREVER_DECISIONS, canDecideForever, foreverDepositorFor, foreverXmlRule,
+  healthAlert, isFlowStage, isForeverDecision, minutesUntil, nfReasonLabel, operatorStageDetail,
+  type ForeverSettings, type MilleniumHealth,
 } from '@/lib/forever-flow'
 import { readForeverSettings } from '@/lib/forever-settings'
 import { DECIDED_BY_LABELS, deciderLabel } from '@/lib/format'
@@ -140,14 +140,44 @@ describe('quem decidiu', () => {
   })
 })
 
+describe('foreverDepositorFor (mesma regra de is_forever_flow)', () => {
+  const on: ForeverSettings = {
+    active: true, graceMinutes: 10, maxAttempts: 18, depositorId: 'dep-fl', since: '2026-12-10T03:00:00Z',
+  }
+
+  it('recebida a partir da virada → o depositante do fluxo', () => {
+    expect(foreverDepositorFor(on, '2026-12-10T03:00:00Z')).toBe('dep-fl')
+    expect(foreverDepositorFor(on, '2026-12-11T15:00:00Z')).toBe('dep-fl')
+  })
+
+  it('antes da virada, desligado, incompleto ou sem config → null', () => {
+    expect(foreverDepositorFor(on, '2026-12-10T02:59:59Z')).toBeNull()
+    expect(foreverDepositorFor({ ...on, active: false }, '2026-12-11T15:00:00Z')).toBeNull()
+    expect(foreverDepositorFor({ ...on, since: null }, '2026-12-11T15:00:00Z')).toBeNull()
+    expect(foreverDepositorFor({ ...on, depositorId: null }, '2026-12-11T15:00:00Z')).toBeNull()
+    expect(foreverDepositorFor(null, '2026-12-11T15:00:00Z')).toBeNull()
+    expect(foreverDepositorFor(on, 'não é data')).toBeNull()
+  })
+})
+
 describe('readForeverSettings', () => {
   const client = (result: { data: unknown; error: unknown }) => ({
     from: () => ({ select: () => ({ maybeSingle: () => Promise.resolve(result) }) }),
   })
 
   it('lê a linha de millenium_settings', async () => {
-    const s = await readForeverSettings(client({ data: { active: true, grace_minutes: 10, max_attempts: 18 }, error: null }) as never)
-    expect(s).toEqual({ active: true, graceMinutes: 10, maxAttempts: 18 })
+    const s = await readForeverSettings(client({
+      data: { active: true, grace_minutes: 10, max_attempts: 18, depositor_id: 'dep-fl', since: '2026-12-10T03:00:00+00:00' },
+      error: null,
+    }) as never)
+    expect(s).toEqual({
+      active: true, graceMinutes: 10, maxAttempts: 18, depositorId: 'dep-fl', since: '2026-12-10T03:00:00+00:00',
+    })
+  })
+
+  it('sem depositante/virada configurados → null nos dois', async () => {
+    const s = await readForeverSettings(client({ data: { active: false, grace_minutes: 10, max_attempts: 18 }, error: null }) as never)
+    expect(s).toMatchObject({ depositorId: null, since: null })
   })
 
   it('erro (ex.: migration ainda não aplicada) → null, e a aba some', async () => {

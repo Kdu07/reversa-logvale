@@ -269,13 +269,33 @@ Supabase local com as migrations 028–030.
 **Validação** ✅: 646 testes (novos: estágio Forever nas pendências, erro da view, recusa na
 decisão do cliente), `tsc`, `lint` e `build` ok. Tela não aberta no navegador.
 
-### Fase E — Edição (`lib/actions/edit-return.ts`, `lib/return-edit.ts`, `EditReturnDialog`)
-- [ ] Com `return_invoice_requested_at` preenchido: chave, depositante e estado dos itens
-  **bloqueados** no diálogo e recusados no servidor, para operador e gestor. A mensagem
-  explica que a NF de devolução já foi pedida ao ERP.
-- [ ] Fluxo Forever não tem prazo: na troca de depositante, a pergunta "manter / reiniciar 72h"
-  não aparece quando a devolução cai no fluxo Forever.
-- [ ] Mudar chave, depositante ou estado dentro da carência reinicia a carência (é a trigger de `return_invoice_grace_from`).
+### Fase E — Edição (`lib/actions/edit-return.ts`, `lib/return-edit.ts`, `EditReturnDialog`) ✅
+- [x] Com `return_invoice_requested_at` preenchido, travam **o que a emissão usou** — as mesmas
+  colunas que reiniciam a carência na trigger: tipo de identificação + chave, depositante, nº de
+  itens e os estados Caixa vazia / Produto não corresponde (`emissionLockedChanges`). No diálogo
+  esses campos ficam desabilitados, com um aviso "NF pedida ao ERP em …"; no servidor a edição é
+  recusada para operador **e** gestor, com a mensagem nomeando o que não pode mudar ("A NF de
+  devolução já foi pedida ao ERP: não dá mais para alterar a chave de acesso e o depositante.").
+  **Ajuste vs plano:** Bom ↔ Avaria (e quantos avariados), RV, CEP/código e cliente final seguem
+  editáveis — não mexem na NF.
+- [x] Corrida com o worker: quando a edição muda algo travável, o update leva
+  `return_invoice_requested_at is null`; se a emissão for pedida entre a leitura e o update, 0
+  linhas → "A devolução mudou enquanto você editava…" e nada vai para o histórico. (Todo update
+  agora confere as linhas: antes, um update barrado pelo RLS respondia `ok`.)
+- [x] Fluxo Forever não tem prazo: trocar para o depositante do fluxo (integração ativa + recebida a
+  partir da virada — `foreverDepositorFor`, a mesma regra de `is_forever_flow()`) não pergunta
+  "manter / reiniciar 72h" nem mexe em `decision_deadline_from`; o diálogo mostra "Fluxo Forever:
+  sem prazo de 72h". Sair do fluxo para outro depositante continua perguntando.
+  `readForeverSettings` passou a ler também `depositor_id` e `since`.
+- [x] (feito na Fase A) Mudar chave, depositante ou estado dentro da carência reinicia a carência
+  (trigger `returns_millenium_tracking`).
+- [x] Aba Forever: "Editar" aparece em toda devolução aguardando (antes sumia depois da emissão),
+  já que o diálogo trava sozinho o que não pode mudar.
+
+**Validação** ✅: 664 testes (novos: `emissionLockedChanges`/mensagem, recusa para operador e
+gestor, edição livre de RV/Avaria/cliente final após a emissão, condição do update e corrida,
+depositante Forever sem pergunta de prazo, antes da virada/integração desligada pergunta,
+`foreverDepositorFor`), `tsc`, `lint` e `build` ok. Sem mudança de SQL. Tela não aberta no navegador.
 
 ### Fase F — Admin
 - [ ] Bloco **Forever** em `/admin`, via `get_forever_dashboard`:

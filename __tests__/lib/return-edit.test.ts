@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest'
 import { accessKeyCheckDigit } from '@/lib/access-key'
 import {
   diffReturnEdit,
+  emissionLockMessage,
+  emissionLockedChanges,
   normalizeReturnEdit,
   type ReturnEditCurrent,
   type ReturnEditInput,
@@ -193,5 +195,37 @@ describe('diffReturnEdit', () => {
   it('caixa vazia', () => {
     const [change] = diffReturnEdit(CURRENT, { ...CURRENT, item_count: 0, damaged_item_count: 0 }, names)
     expect(change).toMatchObject({ field: 'items', to: 'Caixa vazia' })
+  })
+})
+
+describe('emissionLockedChanges (fluxo Forever, NF já pedida ao ERP)', () => {
+  const KEY = makeKey()
+  const WITH_KEY: ReturnEditCurrent = { ...CURRENT, identifier_type: 'access_key', access_key: KEY, postal_code: null }
+
+  it('RV, cliente final e Bom ↔ Avaria não travam', () => {
+    expect(emissionLockedChanges(WITH_KEY, { ...WITH_KEY, rv: 'RV-002', final_customer_name: 'OUTRO' })).toEqual([])
+    expect(emissionLockedChanges(WITH_KEY, { ...WITH_KEY, damaged_item_count: 2 })).toEqual([])
+  })
+
+  it('chave, tipo de identificação e depositante travam', () => {
+    expect(emissionLockedChanges(WITH_KEY, { ...WITH_KEY, access_key: makeKey('12345678000199', '000009999') }))
+      .toEqual(['a chave de acesso'])
+    expect(emissionLockedChanges(WITH_KEY, { ...WITH_KEY, identifier_type: 'postal_code', postal_code: '01310100' }))
+      .toEqual(['o tipo de identificação'])
+    expect(emissionLockedChanges(WITH_KEY, { ...WITH_KEY, depositor_id: 'dep-2' })).toEqual(['o depositante'])
+  })
+
+  it('nº de itens, Caixa vazia e Produto não corresponde travam', () => {
+    expect(emissionLockedChanges(WITH_KEY, { ...WITH_KEY, item_count: 4 })).toEqual(['o nº de itens'])
+    expect(emissionLockedChanges(WITH_KEY, { ...WITH_KEY, item_count: 0 })).toEqual(['o estado Caixa vazia'])
+    expect(emissionLockedChanges(WITH_KEY, { ...WITH_KEY, mismatched_item_count: 1, mismatch_description: 'outro' }))
+      .toEqual(['o estado Produto não corresponde'])
+  })
+
+  it('a mensagem nomeia o que não pode mudar', () => {
+    expect(emissionLockMessage(['o depositante']))
+      .toBe('A NF de devolução já foi pedida ao ERP: não dá mais para alterar o depositante.')
+    expect(emissionLockMessage(['a chave de acesso', 'o depositante', 'o nº de itens']))
+      .toBe('A NF de devolução já foi pedida ao ERP: não dá mais para alterar a chave de acesso, o depositante e o nº de itens.')
   })
 })

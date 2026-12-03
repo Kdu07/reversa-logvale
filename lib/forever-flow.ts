@@ -132,6 +132,23 @@ export interface ForeverSettings {
   active:       boolean
   graceMinutes: number
   maxAttempts:  number
+  /** Depositante do fluxo (Forever Liss); null enquanto não configurado. */
+  depositorId:  string | null
+  /** Data de virada: só devoluções recebidas a partir dela entram no fluxo. */
+  since:        string | null
+}
+
+/**
+ * Depositante que põe no fluxo Forever uma devolução recebida em `receivedAt`
+ * — a mesma regra de `is_forever_flow()` (030): integração ativa e recebida a
+ * partir da virada. `null` = nenhum depositante a tira do fluxo do cliente.
+ */
+export function foreverDepositorFor(settings: ForeverSettings | null, receivedAt: string): string | null {
+  if (!settings?.active || !settings.depositorId || !settings.since) return null
+  const received = new Date(receivedAt).getTime()
+  const since    = new Date(settings.since).getTime()
+  if (Number.isNaN(received) || Number.isNaN(since)) return null
+  return received >= since ? settings.depositorId : null
 }
 
 /** Retorno de `millenium_health()` (migration 028). */

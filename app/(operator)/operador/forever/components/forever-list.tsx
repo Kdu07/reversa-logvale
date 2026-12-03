@@ -176,7 +176,8 @@ export function ForeverList({ rows, total, counts, currentStage, currentRv, curr
               {rows.map((row) => {
                 const awaiting  = row.status === 'awaiting_decision'
                 const decidable = awaiting && canDecideForever(row.nfStage)
-                const editable  = awaiting && row.requestedAt === null
+                // Depois da emissão o diálogo trava chave/depositante/itens; RV e cliente final seguem editáveis.
+                const editable  = awaiting
                 const detail    = operatorStageDetail(row, now)
                 return (
                   <tr key={row.id} className="align-top hover:bg-muted/30 transition-colors ease-quint">

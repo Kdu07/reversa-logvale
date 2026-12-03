@@ -142,6 +142,36 @@ export function normalizeReturnEdit(
   }
 }
 
+/**
+ * Fluxo Forever (migration 028): depois que a NF de devolução foi pedida ao
+ * ERP (`return_invoice_requested_at`), o que a emissão usou não muda mais — a
+ * identificação/chave, o depositante, o nº de itens e os estados Caixa vazia /
+ * Produto não corresponde (as colunas que reiniciam a carência na trigger
+ * `returns_millenium_tracking`). Bom ↔ Avaria, RV, CEP/código e cliente final
+ * seguem editáveis. Devolve, legível, o que o patch mudaria entre os travados.
+ */
+export function emissionLockedChanges(current: ReturnEditCurrent, patch: ReturnEditPatch): string[] {
+  const locked: string[] = []
+  if (patch.identifier_type !== current.identifier_type) locked.push('o tipo de identificação')
+  if ((patch.access_key ?? null) !== (current.access_key ?? null)) locked.push('a chave de acesso')
+  if ((patch.depositor_id ?? null) !== (current.depositor_id ?? null)) locked.push('o depositante')
+  if (patch.item_count !== current.item_count) {
+    locked.push(patch.item_count === 0 || current.item_count === 0 ? 'o estado Caixa vazia' : 'o nº de itens')
+  }
+  if ((patch.mismatched_item_count ?? null) !== (current.mismatched_item_count ?? null)) {
+    locked.push('o estado Produto não corresponde')
+  }
+  return locked
+}
+
+/** Recusa da edição travada pela emissão, nomeando o que não pode mudar. */
+export function emissionLockMessage(locked: string[]): string {
+  const list = locked.length > 1
+    ? `${locked.slice(0, -1).join(', ')} e ${locked[locked.length - 1]}`
+    : locked[0]
+  return `A NF de devolução já foi pedida ao ERP: não dá mais para alterar ${list}.`
+}
+
 function identifierText(r: ReturnEditCurrent): string {
   return identifierLabel({
     identifierType: r.identifier_type,
