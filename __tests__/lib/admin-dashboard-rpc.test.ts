@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mapAdminDashboard, seriesLabel, type AdminDashboardRpc } from '@/lib/admin-dashboard/rpc'
+import { mapForeverDashboard } from '@/lib/admin-dashboard/forever'
 import { dashboardRpcArgs, periodLabels, resolveDashboardFilters, seriesUnit } from '@/lib/admin-dashboard/filters'
 
 const NOW = new Date('2026-11-17T18:00:00Z') // 15h em São Paulo
@@ -42,7 +43,9 @@ describe('mapAdminDashboard', () => {
     const d = mapAdminDashboard(raw(), f)
 
     expect(d.period).toMatchObject({ key: '7d', from: '2026-11-11', to: '2026-11-17', label: '11/11/2026 a 17/11/2026', previousLabel: 'vs. 04/11 a 10/11 até 15h00', depositorName: null })
-    expect(d.attention.awaiting).toEqual({ total: 6, onTime: 2, dueSoon: 1, overdue: 2, noDeadline: 1 })
+    // RPC anterior à 030 (sem foreverFlow / decidedByOperator) → 0.
+    expect(d.attention.awaiting).toEqual({ total: 6, onTime: 2, dueSoon: 1, overdue: 2, noDeadline: 1, foreverFlow: 0 })
+    expect(d.volume.decidedByOperator).toEqual({ value: 0, previous: 0 })
     expect(d.attention.decidedBacklog.byDecision).toEqual([{ decision: 'discard', count: 1 }]) // decisão desconhecida é descartada
     expect(d.attention.urgentDepositors[0].count).toBe(2)
     expect(d.volume.received).toEqual({ value: 8, previous: 1 })
@@ -122,5 +125,51 @@ describe('dashboardRpcArgs / periodLabels', () => {
   it('rótulo do anterior acompanha o corte quando o período passa de hoje', () => {
     const f = resolveDashboardFilters({ period: 'custom', from: '2026-11-10', to: '2026-11-20' }, NOW)
     expect(periodLabels(f).previousLabel).toBe('vs. 30/10 a 06/11 até 15h00')
+  })
+})
+
+describe('fluxo Forever no dashboard (030)', () => {
+  it('aguardando no fluxo Forever e decididas pelo operador', () => {
+    const r = raw()
+    const d = mapAdminDashboard({
+      ...r,
+      attention: { ...r.attention, awaiting: { ...r.attention.awaiting, foreverFlow: '3' } },
+      volume:    { ...r.volume, current: { ...r.volume.current, decidedByOperator: '4' }, previous: { decidedByOperator: 1 } },
+    }, resolveDashboardFilters({ period: '7d' }, NOW))
+    expect(d.attention.awaiting.foreverFlow).toBe(3)
+    expect(d.volume.decidedByOperator).toEqual({ value: 4, previous: 1 })
+  })
+
+  it('mapForeverDashboard: converte números, filtra decisões e aguenta ausências', () => {
+    const f = mapForeverDashboard({
+      settings: {
+        active: true, since: '2026-12-10T03:00:00+00:00', depositorId: DEP, depositorName: 'Forever Liss',
+        graceMinutes: 10, maxAttempts: '18', pilotRvs: ['RV1'],
+      },
+      health: { status: 'ok', lastRunAt: null, lastStatus: 200, lastStopped: null, lastDryRun: false, lastOkAt: null, failingSince: null },
+      now: {
+        stages: { nf_pronta: '2', falha: 1 },
+        ready:  { over24h: '1', oldestHours: '30.5' },
+        failReasons:  [{ reason: 'NF inválida', count: '1' }],
+        noAutomation: [{ reason: 'caixa_vazia', count: 2 }, { reason: null, count: 1 }],
+      },
+      period: {
+        received: '5', autoInvoices: 3, manualInvoices: '1', withoutInvoice: 1, decided: 4, decidedByOperator: 4, processed: 2,
+        medianInvoiceHours: '0.2', medianDecisionHours: null,
+        byDecision: [{ decision: 'discard', count: '2' }, { decision: 'bogus', count: 9 }],
+      },
+    })
+    expect(f.settings).toMatchObject({ active: true, depositorName: 'Forever Liss', graceMinutes: 10, maxAttempts: 18, pilotRvs: ['RV1'] })
+    expect(f.now.stages).toEqual({ nf_pronta: 2, falha: 1, sem_automacao: 0, carencia: 0, buscando: 0, decidida: 0 })
+    expect(f.now.ready).toEqual({ over24h: 1, oldestHours: 30.5 })
+    expect(f.now.noAutomation).toEqual([{ reason: 'caixa_vazia', count: 2 }, { reason: '—', count: 1 }])
+    expect(f.period).toMatchObject({ received: 5, manualInvoices: 1, medianInvoiceHours: 0.2, medianDecisionHours: null, medianProcessHours: null })
+    expect(f.period.byDecision).toEqual([{ decision: 'discard', count: 2 }])
+
+    const empty = mapForeverDashboard({})
+    expect(empty.settings).toMatchObject({ active: false, since: null, pilotRvs: [] })
+    expect(empty.health).toBeNull()
+    expect(empty.now.failReasons).toEqual([])
+    expect(empty.period.received).toBe(0)
   })
 })

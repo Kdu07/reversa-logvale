@@ -15,7 +15,9 @@ import {
 } from './components/dashboard/dashboard-ui'
 import { UrgentDepositorFilter } from './components/dashboard/urgent-depositor-filter'
 import { PeriodFilterBar } from './components/dashboard/period-filter-bar'
-import { getAdminDashboardAction } from './actions'
+import { ForeverHealthBanner, ForeverSection } from './components/dashboard/forever-section'
+import { getAdminDashboardAction, getForeverDashboardAction } from './actions'
+import type { ForeverDashboardData } from '@/lib/admin-dashboard/forever'
 import {
   Hourglass, ClipboardList, KeyRound, MailWarning, Siren, BarChart3, ShieldCheck,
   Building2, Users, FileSpreadsheet,
@@ -67,7 +69,11 @@ export default async function ManagerDashboardPage({
   searchParams: { period?: string; from?: string; to?: string; dep?: string; udep?: string }
 }) {
   const filters = resolveDashboardFilters(searchParams)
-  const data    = await getAdminDashboardAction(filters)
+  // Bloco Forever: chamada à parte (null = fluxo desligado, bloco some).
+  const [data, forever] = await Promise.all([
+    getAdminDashboardAction(filters),
+    getForeverDashboardAction(filters),
+  ])
 
   return (
     <div className="space-y-8">
@@ -91,8 +97,9 @@ export default async function ManagerDashboardPage({
         </div>
       ) : (
         <>
+          <ForeverHealthBanner data={forever} />
           <AttentionSection data={data} />
-          <PeriodSections data={data} periodError={filters.periodError} />
+          <PeriodSections data={data} periodError={filters.periodError} forever={forever} />
         </>
       )}
     </div>
@@ -156,6 +163,8 @@ function AttentionSection({ data }: { data: AdminDashboardData }) {
               { key: 'dueSoon',    label: 'Vencem em < 24h',   value: awaiting.dueSoon,    color: 'bg-amber-400',   href: returnsHref({ deadline: 'soon' }) },
               { key: 'onTime',     label: 'Dentro do prazo',   value: awaiting.onTime,     color: 'bg-emerald-400' },
               { key: 'noDeadline', label: 'Sem prazo de decisão', value: awaiting.noDeadline, color: 'bg-slate-300 dark:bg-slate-600' },
+              // Fluxo Forever: sem prazo do cliente, o operador decide depois da NF.
+              { key: 'forever',    label: 'Fluxo Forever (operador decide)', value: awaiting.foreverFlow, color: 'bg-sky-300 dark:bg-sky-700', href: returnsHref({ forever: 'awaiting' }) },
             ]}
           />
         </Panel>
@@ -230,7 +239,13 @@ function AttentionSection({ data }: { data: AdminDashboardData }) {
 /* Blocos 2–4 — dentro do período                                      */
 /* ------------------------------------------------------------------ */
 
-function PeriodSections({ data, periodError }: { data: AdminDashboardData; periodError: string | null }) {
+function PeriodSections({
+  data, periodError, forever,
+}: {
+  data:        AdminDashboardData
+  periodError: string | null
+  forever:     ForeverDashboardData | { error: string } | null
+}) {
   const { volume, quality, depositors, team, period } = data
   // Filtros do período que os links para a lista de devoluções carregam.
   const periodLink: Record<string, string> = {
@@ -238,7 +253,8 @@ function PeriodSections({ data, periodError }: { data: AdminDashboardData; perio
     to:   period.to,
     ...(period.depositorId ? { depositor: period.depositorId } : {}),
   }
-  const decidedTotal = (volume.decidedByClient.value ?? 0) + (volume.decidedAuto.value ?? 0)
+  const byOperator   = volume.decidedByOperator.value ?? 0
+  const decidedTotal = (volume.decidedByClient.value ?? 0) + (volume.decidedAuto.value ?? 0) + byOperator
   const autoShare    = decidedTotal > 0 ? ((volume.decidedAuto.value ?? 0) / decidedTotal) * 100 : null
 
   return (
@@ -271,7 +287,7 @@ function PeriodSections({ data, periodError }: { data: AdminDashboardData; perio
       <Section icon={BarChart3} title="Volume e tempos">
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
           <KpiTile label="Recebidas"           value={fmtInt(volume.received.value ?? 0)}        data={volume.received} />
-          <KpiTile label="Decididas pelo cliente" value={fmtInt(volume.decidedByClient.value ?? 0)} data={volume.decidedByClient} />
+          <KpiTile label="Decididas pelo cliente" value={fmtInt(volume.decidedByClient.value ?? 0)} data={volume.decidedByClient} hint={byOperator > 0 ? `+ ${fmtInt(byOperator)} pelo operador (Forever)` : undefined} />
           <KpiTile label="Auto-decididas"      value={fmtInt(volume.decidedAuto.value ?? 0)}     data={volume.decidedAuto} better="down" hint={autoShare !== null ? `${fmtPct(Math.round(autoShare * 10) / 10)} do total` : undefined} />
           <KpiTile label="Processadas"         value={fmtInt(volume.processed.value ?? 0)}       data={volume.processed} />
           <KpiTile label="Até a decisão"       value={formatHours(volume.medianDecisionHours.value)} data={volume.medianDecisionHours} better="down" hint="mediana · cliente" />
@@ -287,7 +303,7 @@ function PeriodSections({ data, periodError }: { data: AdminDashboardData; perio
             <ReceivedChart data={volume.series} unit={volume.seriesUnit} />
           </Panel>
 
-          <Panel title="Decisões no período" description="Cliente + automáticas">
+          <Panel title="Decisões no período" description={byOperator > 0 ? 'Cliente, automáticas e operador (Forever)' : 'Cliente + automáticas'}>
             {volume.byDecision.length === 0 ? <Empty>Nenhuma decisão ainda.</Empty> : <BarList
               rows={volume.byDecision.map((d) => ({
                 key:   d.decision,
@@ -416,6 +432,9 @@ function PeriodSections({ data, periodError }: { data: AdminDashboardData; perio
           </Panel>
         </div>
       </Section>
+
+      {/* Bloco 5 — fluxo Forever (só com a integração ligada) */}
+      {forever && <ForeverSection data={forever} period={period} />}
     </div>
   )
 }

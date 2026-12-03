@@ -1,11 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { getAdminDashboardAction } from '@/app/(manager)/admin/actions'
+import { getAdminDashboardAction, getForeverDashboardAction } from '@/app/(manager)/admin/actions'
 import { resolveDashboardFilters } from '@/lib/admin-dashboard/filters'
 
 const mockRpc = vi.fn()
+/** Linha de millenium_settings lida por readForeverSettings. */
+let settingsRow: Record<string, unknown> | null = null
 
 vi.mock('@/lib/supabase/server', () => ({
-  createClient: vi.fn(() => ({ rpc: mockRpc })),
+  createClient: vi.fn(() => ({
+    rpc: mockRpc,
+    from: () => ({ select: () => ({ maybeSingle: () => Promise.resolve({ data: settingsRow, error: null }) }) }),
+  })),
 }))
 
 vi.mock('@/lib/supabase/get-current-user', () => ({
@@ -45,6 +50,7 @@ const RPC_DATA = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  settingsRow = null
 })
 
 describe('getAdminDashboardAction', () => {
@@ -82,5 +88,45 @@ describe('getAdminDashboardAction', () => {
 
     mockRpc.mockRejectedValueOnce(new Error('rede'))
     expect(await getAdminDashboardAction(filters)).toEqual({ error: 'rede' })
+  })
+})
+
+describe('getForeverDashboardAction', () => {
+  const ON = { active: true, grace_minutes: 10, max_attempts: 18, depositor_id: 'dep-fl', since: '2026-11-01T03:00:00Z' }
+
+  it('fluxo desligado (ou sem a migration) → null, sem chamar a RPC', async () => {
+    asRole('manager')
+    expect(await getForeverDashboardAction(filters)).toBeNull()
+    settingsRow = { ...ON, active: false }
+    expect(await getForeverDashboardAction(filters)).toBeNull()
+    expect(mockRpc).not.toHaveBeenCalled()
+  })
+
+  it('não gerente → null', async () => {
+    asRole('operator')
+    settingsRow = ON
+    expect(await getForeverDashboardAction(filters)).toBeNull()
+    expect(mockRpc).not.toHaveBeenCalled()
+  })
+
+  it('chama get_forever_dashboard só com o período e mapeia', async () => {
+    asRole('manager')
+    settingsRow = ON
+    mockRpc.mockResolvedValue({ data: { settings: { active: true }, period: { received: '2' } }, error: null })
+
+    const res = await getForeverDashboardAction(filters)
+
+    expect(mockRpc).toHaveBeenCalledWith('get_forever_dashboard', {
+      p_from: '2026-11-11T00:00:00-03:00',
+      p_to:   '2026-11-18T00:00:00-03:00',
+    })
+    expect(res).toMatchObject({ settings: { active: true }, period: { received: 2 } })
+  })
+
+  it('erro da RPC aparece no bloco', async () => {
+    asRole('manager')
+    settingsRow = ON
+    mockRpc.mockResolvedValue({ data: null, error: { message: 'Access denied' } })
+    expect(await getForeverDashboardAction(filters)).toEqual({ error: 'Access denied' })
   })
 })

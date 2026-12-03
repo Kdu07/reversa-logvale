@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
   AWAITING_FLOW_STAGES, FLOW_STAGES, FOREVER_DECISIONS, canDecideForever, foreverDepositorFor, foreverXmlRule,
-  healthAlert, isFlowStage, isForeverDecision, minutesUntil, nfReasonLabel, operatorStageDetail,
+  foreverListFilterLabel, healthAlert, isFlowStage, isForeverDecision, isForeverListFilter, minutesUntil,
+  nfReasonLabel, notForeverFlowFilter, operatorStageDetail,
   type ForeverSettings, type MilleniumHealth,
 } from '@/lib/forever-flow'
 import { readForeverSettings } from '@/lib/forever-settings'
@@ -183,5 +184,39 @@ describe('readForeverSettings', () => {
   it('erro (ex.: migration ainda não aplicada) → null, e a aba some', async () => {
     expect(await readForeverSettings(client({ data: null, error: { message: 'relation does not exist' } }) as never)).toBeNull()
     expect(await readForeverSettings({ from: () => { throw new Error('boom') } } as never)).toBeNull()
+  })
+})
+
+describe('notForeverFlowFilter (o contrário de is_forever_flow, para o PostgREST)', () => {
+  const on: ForeverSettings = {
+    active: true, graceMinutes: 10, maxAttempts: 18, depositorId: 'dep-fl', since: '2026-12-10T00:00:00-03:00',
+  }
+
+  it('sem depositante, outro depositante ou recebida antes da virada', () => {
+    expect(notForeverFlowFilter(on)).toBe(
+      'depositor_id.is.null,depositor_id.neq.dep-fl,received_at.lt."2026-12-10T03:00:00.000Z"',
+    )
+  })
+
+  it('fluxo desligado ou incompleto → nada a excluir', () => {
+    expect(notForeverFlowFilter(null)).toBeNull()
+    expect(notForeverFlowFilter({ ...on, active: false })).toBeNull()
+    expect(notForeverFlowFilter({ ...on, since: null })).toBeNull()
+    expect(notForeverFlowFilter({ ...on, depositorId: null })).toBeNull()
+    expect(notForeverFlowFilter({ ...on, since: 'não é data' })).toBeNull()
+  })
+})
+
+describe('filtro de lista do fluxo Forever', () => {
+  it('aceita estágios, awaiting e all', () => {
+    for (const v of [...FLOW_STAGES, 'awaiting', 'all']) expect(isForeverListFilter(v)).toBe(true)
+    expect(isForeverListFilter('x')).toBe(false)
+    expect(isForeverListFilter(undefined)).toBe(false)
+  })
+
+  it('rótulos', () => {
+    expect(foreverListFilterLabel('all')).toBe('Fluxo Forever')
+    expect(foreverListFilterLabel('awaiting')).toBe('Forever: aguardando decisão')
+    expect(foreverListFilterLabel('falha')).toBe('Forever: Falha ao buscar NF')
   })
 })

@@ -5,6 +5,8 @@ import { getCurrentUser } from '@/lib/supabase/get-current-user'
 import { RETURN_DECISIONS } from '@/lib/decisions'
 import { operatorHomeRanges, type OperatorHomeRanges } from '@/lib/operator-home'
 import { dayBoundaryIso } from '@/lib/reports/period'
+import { notForeverFlowFilter } from '@/lib/forever-flow'
+import { readForeverSettings } from '@/lib/forever-settings'
 import type { ReturnDecision } from '@/types'
 
 export interface RecentTratativa {
@@ -37,7 +39,7 @@ export interface OperatorHomeStats {
     /** As decididas mais recentemente primeiro (com o filtro de depositante). */
     recent:             RecentTratativa[]
   }
-  /** Aguardando decisão do cliente, de qualquer operador. */
+  /** Aguardando decisão do cliente, de qualquer operador (fluxo Forever fora: quem decide é o operador). */
   awaiting: {
     total:      number
     withoutKey: number
@@ -90,6 +92,13 @@ export async function getOperatorHomeStatsAction(
       supabase.from('returns').select('id', { count: 'exact', head: true })
     const mine = () => head().eq('received_by', user.id)
 
+    // "Aguardando cliente" deixa de fora o fluxo Forever (030), que tem aba própria.
+    const notForever = notForeverFlowFilter(await readForeverSettings(supabase))
+    const awaitingClient = () => {
+      const q = head().eq('status', 'awaiting_decision')
+      return notForever ? q.or(notForever) : q
+    }
+
     // Quadro de tratativas: pendentes, opcionalmente de um só depositante.
     const boardHead = () => {
       const q = head().eq('status', 'decided')
@@ -116,8 +125,8 @@ export async function getOperatorHomeStatsAction(
         emptyMonth:         mine().gte('received_at', monthStart).eq('item_count', 0),
         pendingTotal:       head().eq('status', 'decided'),
         processedTodayByMe: head().eq('processed_by', user.id).gte('processed_at', todayStart),
-        awaitingTotal:      head().eq('status', 'awaiting_decision'),
-        awaitingWithoutKey: head().eq('status', 'awaiting_decision').is('access_key', null),
+        awaitingTotal:      awaitingClient(),
+        awaitingWithoutKey: awaitingClient().is('access_key', null),
       }),
       countAll(decisionQueries),
       recentQuery,

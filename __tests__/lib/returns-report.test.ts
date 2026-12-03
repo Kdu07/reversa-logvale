@@ -227,3 +227,33 @@ describe('reportSlug / reportFilename', () => {
       .toBe('relatorio-devolucoes-acme-ltda-2026-07.xlsx')
   })
 })
+
+describe('decisões do operador (fluxo Forever)', () => {
+  const rows = [
+    row({ decidedByType: 'client' }),
+    row({ decidedByType: 'auto' }),
+    row({ decidedByType: 'operator' }),
+    row({ decidedByType: 'operator', depositorId: 'dep-2', depositorName: 'Forever Liss' }),
+  ]
+
+  it('summarize separa cliente, automático e operador', () => {
+    const s = summarize(rows)
+    expect(s).toMatchObject({ clientCount: 1, autoCount: 1, operatorCount: 2, autoRate: 25 })
+  })
+
+  it('Resumo tem o bloco "Quem decidiu"; a aba detalhada e a por depositante citam o operador', () => {
+    const { base64 } = buildReturnsReport(rows, META)
+    const s     = sheetsOf(base64)
+    const cells = s.cellsOf('Resumo')
+    const find  = (label: string) => cells.find((r) => r[0] === label)?.[1]
+
+    expect(cells.some((r) => r[0] === 'Quem decidiu')).toBe(true)
+    expect(find('Cliente')).toBe(1)
+    expect(find('Automático (72h)')).toBe(1)
+    expect(find('Operador (Logvale)')).toBe(2)
+    expect(s.rowsOf('Devoluções').map((r) => r['Decidido por'])).toContain('Operador (Logvale)')
+    const byDep = s.rowsOf('Por depositante')
+    expect(byDep.find((d) => d['Depositante'] === 'Forever Liss')?.['Pelo operador']).toBe(1)
+    expect(byDep.find((d) => d['Depositante'] === 'Acme Ltda')?.['Pelo operador']).toBe(1)
+  })
+})

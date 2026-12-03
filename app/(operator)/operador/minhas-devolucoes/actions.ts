@@ -6,6 +6,8 @@ import { getCurrentUser } from '@/lib/supabase/get-current-user'
 import { isSuperUser } from '@/lib/auth/super'
 import { buildSignedUrlMap } from '@/lib/supabase/storage'
 import { dayBoundaryIso } from '@/lib/reports/period'
+import { notForeverFlowFilter } from '@/lib/forever-flow'
+import { readForeverSettings } from '@/lib/forever-settings'
 import type { ItemConditionFilter } from '@/lib/operator-home'
 import type { ReturnStatus, ReturnDecision, IdentifierType, DecisionSource } from '@/types'
 
@@ -46,7 +48,9 @@ export interface MyReturnRow {
 
 /**
  * `mine` = recebidas por este operador (padrão); `pending` = todas as que
- * aguardam decisão, de qualquer operador — para o operador poder editá-las.
+ * aguardam decisão do cliente, de qualquer operador — para o operador poder
+ * editá-las. O fluxo Forever (030) fica fora de `pending`: quem decide é o
+ * operador, na aba Forever (que também edita).
  */
 export type MyReturnsScope = 'mine' | 'pending'
 
@@ -92,9 +96,13 @@ export async function getMyReturnsAction(
       .range(offset, offset + PAGE_SIZE - 1)
 
     const pendingScope = filters.scope === 'pending'
-    query = pendingScope
-      ? query.eq('status', 'awaiting_decision')
-      : query.eq('received_by', user.id)
+    if (pendingScope) {
+      query = query.eq('status', 'awaiting_decision')
+      const notForever = notForeverFlowFilter(await readForeverSettings(supabase))
+      if (notForever) query = query.or(notForever)
+    } else {
+      query = query.eq('received_by', user.id)
+    }
 
     if (filters.rv)          query = query.ilike('rv', `%${filters.rv}%`)
     if (filters.depositorId) query = query.eq('depositor_id', filters.depositorId)
@@ -208,9 +216,13 @@ export async function getMyReturnDepositorsAction(
       .from('returns')
       .select('depositor_id, depositors!depositor_id(razao_social)')
       .not('depositor_id', 'is', null)
-    query = scope === 'pending'
-      ? query.eq('status', 'awaiting_decision')
-      : query.eq('received_by', user.id)
+    if (scope === 'pending') {
+      query = query.eq('status', 'awaiting_decision')
+      const notForever = notForeverFlowFilter(await readForeverSettings(supabase))
+      if (notForever) query = query.or(notForever)
+    } else {
+      query = query.eq('received_by', user.id)
+    }
     const { data, error } = await query
     if (error) return []
 

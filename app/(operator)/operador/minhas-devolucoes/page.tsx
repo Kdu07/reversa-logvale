@@ -2,6 +2,8 @@ import { getMyReturnsAction, getMyReturnDepositorsAction } from './actions'
 import { MyReturnsList } from './components/my-returns-list'
 import { PageHeader } from '@/components/shared/page-header'
 import { isItemConditionFilter } from '@/lib/operator-home'
+import { createClient } from '@/lib/supabase/server'
+import { readForeverSettings } from '@/lib/forever-settings'
 
 interface SearchParams {
   scope?:     string
@@ -28,7 +30,7 @@ export default async function MyReturnsPage({
   const withoutKey = searchParams.nokey === '1'
   const page      = Math.max(1, parseInt(searchParams.page ?? '1', 10) || 1)
 
-  const [result, depositors] = await Promise.all([
+  const [result, depositors, forever] = await Promise.all([
     getMyReturnsAction({
       scope,
       rv:         rv        || undefined,
@@ -40,6 +42,7 @@ export default async function MyReturnsPage({
       page,
     }),
     getMyReturnDepositorsAction(scope),
+    readForeverSettings(createClient()),
   ])
 
   return (
@@ -48,6 +51,7 @@ export default async function MyReturnsPage({
         title="Minhas Devoluções"
         description={scope === 'pending'
           ? 'Todas as devoluções aguardando decisão do cliente, de qualquer operador — podem ser editadas.'
+            + (forever?.active ? ' As do fluxo Forever ficam na aba Forever.' : '')
           : 'Todas as devoluções que você recebeu.'}
       />
       {'error' in result ? (

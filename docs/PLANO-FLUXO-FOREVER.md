@@ -240,8 +240,8 @@ cron de 10 min). O XML chega numa run seguinte, conforme o ERP processar.
   Minhas Devoluções e `/admin/devolucoes` mostram o selo "Operador" e "Operador: \<nome\>".
   Nas Tratativas o nome de quem decidiu que o RLS esconde do operador vem do service role, o que
   também corrige o nome do **cliente**, que aparecia "—" para o operador.
-- [ ] (pendente) A Visão geral do operador ainda conta as devoluções Forever em "Aguardando
-  cliente" (e o link leva a uma lista que as inclui). Corrigir junto com os filtros da Fase F.
+- [x] (resolvido na Fase F) A Visão geral do operador contava as devoluções Forever em
+  "Aguardando cliente" (e o link levava a uma lista que as incluía).
 
 **Validação** ✅: 643 testes (novos: `forever-flow.test.ts`, `forever-actions.test.ts` e casos
 em `get-trativas.test.ts`), harness SQL com 99 cenários (seção O: o caminho das actions do
@@ -297,22 +297,43 @@ gestor, edição livre de RV/Avaria/cliente final após a emissão, condição d
 depositante Forever sem pergunta de prazo, antes da virada/integração desligada pergunta,
 `foreverDepositorFor`), `tsc`, `lint` e `build` ok. Sem mudança de SQL. Tela não aberta no navegador.
 
-### Fase F — Admin
-- [ ] Bloco **Forever** em `/admin`, via `get_forever_dashboard`:
-  - **Agora:**
-    - saúde da integração: última run, se está ok ou parada, e o motivo;
-    - quantas devoluções em cada `flow_stage`;
-    - alerta para "NF pronta sem decisão há > 24 h" e para `falha`.
-  - **No período** (recebidas em `[from, to)`, dias de São Paulo):
-    - NFs emitidas automaticamente e NFs anexadas à mão;
-    - decisões por tipo;
-    - falhas por motivo;
-    - tempos médios recebimento→NF, NF→decisão e decisão→tratativa.
-- [ ] `/admin/devolucoes`: filtro `forever=<flow_stage>` em `lib/admin-returns-filters.ts`,
-  com chip removível; cada número do bloco leva para a lista filtrada. O filtro
-  `deadline=…` passa a excluir o fluxo Forever.
-- [ ] Relatórios XLSX (`lib/reports/returns-report.ts`): "Decidido por: Operador (Logvale)".
-  Na aba Resumo, decisões por operador separadas das decisões do cliente e das automáticas.
+### Fase F — Admin ✅
+- [x] Bloco **Fluxo Forever** em `/admin` (`getForeverDashboardAction` → `get_forever_dashboard`
+  → `mapForeverDashboard` em `lib/admin-dashboard/forever.ts`, puro; componente
+  `components/dashboard/forever-section.tsx`). Só aparece com `millenium_settings.active`; erro
+  da RPC vira aviso dentro do bloco. Fica por último, abaixo da barra do período.
+  - **Agora:** painel da integração (funcionando / parada / falhando, última execução, último
+    sucesso, "ensaio" quando a run foi dry run, desde quando falha) + 6 cartões por estágio
+    (os mesmos da aba do operador), cada um levando a `/admin/devolucoes?forever=<estágio>`;
+    faixa âmbar "N com NF pronta há mais de 24h sem decisão"; painéis de falhas por motivo e
+    de "sem NF automática" por motivo.
+  - **No período:** recebidas (link para a lista), NF automática, NF anexada à mão, sem NF,
+    medianas recebimento→NF, NF→decisão e decisão→tratativa, e decisões por tipo (cada uma
+    leva à lista com `forever=all&decision=…&from&to`).
+  - **Ajuste vs plano:** "tempos médios" são **medianas** (o que a RPC da 030 já calcula, igual
+    ao resto do dashboard); o filtro de depositante do período não se aplica ao bloco.
+  - Aviso no **topo** do dashboard quando a integração está parada/falhando, com link para o bloco.
+- [x] Resto do dashboard: no quadro "Prazo das pendentes" entra o segmento **"Fluxo Forever
+  (operador decide)"** (`awaiting.foreverFlow`, link `forever=awaiting`); o KPI "Decididas
+  pelo cliente" mostra "+ N pelo operador (Forever)" e a taxa de auto-decisão passa a contar
+  as decisões do operador no total; "Decisões no período" cita o operador.
+- [x] `/admin/devolucoes`: filtro `forever=` em `lib/admin-returns-filters.ts` — um
+  `flow_stage`, `awaiting` (os 5 estágios aguardando) ou `all` — com chip removível
+  ("Forever: NF pronta"). Com ele a lista lê a **view `returns_forever`**, que tem as mesmas
+  colunas e relações de `returns` (embeds de depositante, perfis e fotos conferidos no
+  PostgREST v12 do harness). O filtro `deadline=…` exclui o fluxo Forever com
+  `notForeverFlowFilter` (o contrário de `is_forever_flow`, expressão conferida no PostgREST).
+- [x] Relatórios XLSX: "Decidido por: Operador (Logvale)" na aba detalhada (já vinha de
+  `DECIDED_BY_LABELS`); no **Resumo**, bloco "Quem decidiu" (Cliente / Automático (72h) /
+  Operador (Logvale)); na aba **Por depositante**, coluna "Pelo operador".
+- [x] Visão geral do operador: "Aguardando cliente" e "Sem chave de acesso" deixam o fluxo
+  Forever de fora, e o escopo "Todas aguardando decisão" de Minhas Devoluções também (a
+  descrição avisa que elas ficam na aba Forever) — o número clicado continua batendo com a lista.
+
+**Validação** ✅: 688 testes (novos: filtro `forever=` e chip, prazo sem Forever, mapeamento
+das duas RPCs, action do bloco, "Quem decidiu" no XLSX, exclusão do Forever na home e em
+Minhas Devoluções), 99 cenários SQL, `tsc`, `lint` e `build` ok. Sem mudança de SQL. Tela não
+aberta no navegador.
 
 ### Fase G — Testes e documentação
 - [ ] Vitest:

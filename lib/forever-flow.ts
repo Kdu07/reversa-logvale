@@ -151,6 +151,33 @@ export function foreverDepositorFor(settings: ForeverSettings | null, receivedAt
   return received >= since ? settings.depositorId : null
 }
 
+/**
+ * Filtro PostgREST (conteúdo de `.or()`) que deixa FORA as devoluções do
+ * fluxo Forever — o contrário de `is_forever_flow()`: sem depositante, de
+ * outro depositante ou recebida antes da virada. `null` = fluxo desligado ou
+ * incompleto (nada a excluir).
+ */
+export function notForeverFlowFilter(settings: ForeverSettings | null): string | null {
+  if (!settings?.active || !settings.depositorId || !settings.since) return null
+  const since = new Date(settings.since)
+  if (Number.isNaN(since.getTime())) return null
+  return `depositor_id.is.null,depositor_id.neq.${settings.depositorId},received_at.lt."${since.toISOString()}"`
+}
+
+/** Recorte do fluxo Forever numa lista: um estágio, as que aguardam decisão ou todas. */
+export type ForeverListFilter = FlowStage | 'awaiting' | 'all'
+
+export function isForeverListFilter(v: unknown): v is ForeverListFilter {
+  return v === 'awaiting' || v === 'all' || isFlowStage(v)
+}
+
+/** "Forever: NF pronta", "Forever: aguardando decisão", "Fluxo Forever". */
+export function foreverListFilterLabel(f: ForeverListFilter): string {
+  if (f === 'all')      return 'Fluxo Forever'
+  if (f === 'awaiting') return 'Forever: aguardando decisão'
+  return `Forever: ${OPERATOR_STAGE_LABELS[f]}`
+}
+
 /** Retorno de `millenium_health()` (migration 028). */
 export interface MilleniumHealth {
   status:       'never' | 'stale' | 'failing' | 'ok'

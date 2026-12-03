@@ -10,12 +10,16 @@
  *   condition                 — good | damaged | empty | mismatched (Etapa 3)
  *   nokey=1                   — sem chave de acesso da NF de origem
  *   deadline                  — overdue | soon | urgent (só aguardando decisão,
- *                               depositantes com prazo; prazo = 72h a partir de
+ *                               depositantes com prazo, fora do fluxo Forever;
+ *                               prazo = 72h a partir de
  *                               coalesce(decision_deadline_from, received_at))
+ *   forever                   — estágio do fluxo Forever (`flow_stage`),
+ *                               `awaiting` ou `all` — lê a view `returns_forever`
  */
 import { DECISION_LABELS, isReturnDecision } from '@/lib/decisions'
 import { ITEM_CONDITION_FILTER_LABELS, isItemConditionFilter, type ItemConditionFilter } from '@/lib/operator-home'
 import { uuidOrNull, brDate } from '@/lib/admin-dashboard/filters'
+import { foreverListFilterLabel, isForeverListFilter, type ForeverListFilter } from '@/lib/forever-flow'
 import type { ReturnDecision, ReturnStatus } from '@/types'
 
 export type DeadlineFilter = 'overdue' | 'soon' | 'urgent'
@@ -40,10 +44,11 @@ export interface AdminReturnsFilters {
   condition:   ItemConditionFilter | null
   noKey:       boolean
   deadline:    DeadlineFilter | null
+  forever:     ForeverListFilter | null
 }
 
 export type AdminReturnsParams = Partial<Record<
-  'rv' | 'status' | 'page' | 'depositor' | 'from' | 'to' | 'decision' | 'condition' | 'nokey' | 'deadline',
+  'rv' | 'status' | 'page' | 'depositor' | 'from' | 'to' | 'decision' | 'condition' | 'nokey' | 'deadline' | 'forever',
   string
 >>
 
@@ -63,6 +68,7 @@ export function parseAdminReturnsParams(sp: AdminReturnsParams): AdminReturnsFil
     condition:   isItemConditionFilter(sp.condition) ? sp.condition : null,
     noKey:       sp.nokey === '1',
     deadline:    isDeadline(sp.deadline) ? sp.deadline : null,
+    forever:     isForeverListFilter(sp.forever) ? sp.forever : null,
   }
 }
 
@@ -78,6 +84,7 @@ export function adminReturnsHref(f: Partial<AdminReturnsFilters>): string {
   if (f.condition)   p.set('condition', f.condition)
   if (f.noKey)       p.set('nokey', '1')
   if (f.deadline)    p.set('deadline', f.deadline)
+  if (f.forever)     p.set('forever', f.forever)
   if (f.page && f.page > 1) p.set('page', String(f.page))
   const qs = p.toString()
   return `/admin/devolucoes${qs ? `?${qs}` : ''}`
@@ -102,6 +109,7 @@ export function extraFilterChips(
   if (f.condition) chips.push({ key: 'condition', label: ITEM_CONDITION_FILTER_LABELS[f.condition], href: without({ condition: null }) })
   if (f.noKey)     chips.push({ key: 'nokey',     label: 'Sem chave de acesso', href: without({ noKey: false }) })
   if (f.deadline)  chips.push({ key: 'deadline',  label: DEADLINE_LABELS[f.deadline], href: without({ deadline: null }) })
+  if (f.forever)   chips.push({ key: 'forever',   label: foreverListFilterLabel(f.forever), href: without({ forever: null }) })
   return chips
 }
 
@@ -114,12 +122,15 @@ const q = (v: string) => `"${v}"`
  * Devolve `and(...)` como único termo do `or`, combinando:
  *   - base do prazo < limite superior (e >= inferior, em "soon");
  *   - depositante com prazo (sem depositante conta como com prazo, como no
- *     job_auto_decision).
+ *     job_auto_decision);
+ *   - fora do fluxo Forever (`notForeverFlowFilter`), que não tem prazo — o
+ *     mesmo recorte da RPC do dashboard (030).
  */
 export function deadlineOrExpression(
   deadline: DeadlineFilter,
   now: Date,
   noDeadlineDepositorIds: string[],
+  notForever: string | null = null,
 ): string {
   const h = (hours: number) => new Date(now.getTime() - hours * 3_600_000).toISOString()
   const before = (iso: string) =>
@@ -134,5 +145,6 @@ export function deadlineOrExpression(
   if (noDeadlineDepositorIds.length > 0) {
     parts.push(`or(depositor_id.is.null,depositor_id.not.in.(${noDeadlineDepositorIds.join(',')}))`)
   }
+  if (notForever) parts.push(`or(${notForever})`)
   return `and(${parts.join(',')})`
 }

@@ -6,6 +6,8 @@ import { buildSignedUrlMap } from '@/lib/supabase/storage'
 import { revalidatePath } from 'next/cache'
 import { dayBoundaryIso } from '@/lib/reports/period'
 import { deadlineOrExpression, type AdminReturnsFilters } from '@/lib/admin-returns-filters'
+import { AWAITING_FLOW_STAGES, notForeverFlowFilter } from '@/lib/forever-flow'
+import { readForeverSettings } from '@/lib/forever-settings'
 import type { ReturnStatus, ReturnDecision, IdentifierType, DecisionSource } from '@/types'
 
 export interface AdminReturnRow {
@@ -51,18 +53,20 @@ export async function getAdminReturnsAction(
     await assertManager()
     const supabase = createClient()
 
-    // Prazo de decisão: depositantes sem prazo (020) nunca vencem.
+    // Prazo de decisão: depositantes sem prazo (020) e o fluxo Forever (030)
+    // nunca vencem.
     let deadlineExpr: string | null = null
     if (filters?.deadline) {
-      const { data: noDeadline, error: depErr } = await supabase
-        .from('depositors')
-        .select('id')
-        .eq('no_decision_deadline', true)
+      const [{ data: noDeadline, error: depErr }, forever] = await Promise.all([
+        supabase.from('depositors').select('id').eq('no_decision_deadline', true),
+        readForeverSettings(supabase),
+      ])
       if (depErr) throw depErr
       deadlineExpr = deadlineOrExpression(
         filters.deadline,
         new Date(),
         (noDeadline ?? []).map((d) => d.id as string),
+        notForeverFlowFilter(forever),
       )
     }
 
@@ -70,8 +74,10 @@ export async function getAdminReturnsAction(
     const limit  = 50
     const offset = (page - 1) * limit
 
+    // Filtro do fluxo Forever: a view `returns_forever` (030) tem as mesmas
+    // colunas e relações de `returns` + o estágio, e só as devoluções do fluxo.
     let query = supabase
-      .from('returns')
+      .from(filters?.forever ? 'returns_forever' : 'returns')
       .select(
         `id, rv, status, decision, decided_by_type, received_at, decided_at, processed_at,
          identifier_type, access_key, postal_code, logistics_code, illegible_token, item_count, damaged_item_count, mismatched_item_count, mismatch_description,
@@ -89,6 +95,8 @@ export async function getAdminReturnsAction(
     if (filters?.status)      query = query.eq('status', filters.status)
     if (filters?.depositorId) query = query.eq('depositor_id', filters.depositorId)
     if (filters?.decision)    query = query.eq('decision', filters.decision)
+    if (filters?.forever === 'awaiting') query = query.in('flow_stage', AWAITING_FLOW_STAGES)
+    else if (filters?.forever && filters.forever !== 'all') query = query.eq('flow_stage', filters.forever)
 
     // Mesmas regras de estado de "Minhas Devoluções" (Produto não corresponde grava damaged = 0).
     if (filters?.condition === 'good') {

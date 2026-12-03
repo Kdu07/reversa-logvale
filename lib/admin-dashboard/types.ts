@@ -9,7 +9,8 @@
  * - volume / quality / depositors = devoluções RECEBIDAS no período (mesmo
  *   critério do relatório mensal); team = atividade pela data em que aconteceu.
  * - Prazo de decisão = coalesce(decision_deadline_from, received_at) + 72h;
- *   depositantes com `no_decision_deadline` entram em `noDeadline`, nunca em vencidas.
+ *   depositantes com `no_decision_deadline` entram em `noDeadline`, nunca em vencidas;
+ *   o fluxo Forever (030, o operador decide) entra em `foreverFlow`.
  */
 import type { IdentifierType, ReturnDecision } from '@/types'
 
@@ -65,6 +66,8 @@ export interface AdminDashboardData {
       overdue:    number
       /** Depositantes sem prazo (no_decision_deadline). */
       noDeadline: number
+      /** Fluxo Forever: sem prazo do cliente, quem decide é o operador (030). */
+      foreverFlow: number
     }
     /** Decididas que ainda não viraram `processed`. */
     decidedBacklog: {
@@ -100,6 +103,8 @@ export interface AdminDashboardData {
     received:           Compared
     decidedByClient:    Compared
     decidedAuto:        Compared
+    /** Decididas pelo operador no fluxo Forever (030). */
+    decidedByOperator:  Compared
     processed:          Compared
     medianDecisionHours: Compared
     medianProcessHours:  Compared

@@ -8,12 +8,13 @@ import { periodLabels, seriesUnit, type DashboardFilters } from './filters'
 import type { AdminDashboardData, Compared, ConditionKey } from './types'
 import type { IdentifierType, ReturnDecision } from '@/types'
 
-type Num = number | string | null | undefined
+export type Num = number | string | null | undefined
 
 interface RawKpis {
   received?:            Num
   decidedByClient?:     Num
   decidedAuto?:         Num
+  decidedByOperator?:   Num
   processed?:           Num
   medianDecisionHours?: Num
   medianProcessHours?:  Num
@@ -21,7 +22,7 @@ interface RawKpis {
 
 export interface AdminDashboardRpc {
   attention: {
-    awaiting:         { total: Num; onTime: Num; dueSoon: Num; overdue: Num; noDeadline: Num }
+    awaiting:         { total: Num; onTime: Num; dueSoon: Num; overdue: Num; noDeadline: Num; foreverFlow?: Num }
     decidedBacklog:   { total: Num; oldestHours: Num; byDecision: { decision: string; count: Num }[] }
     withoutKey:       { awaiting: Num; decided: Num }
     warnings24h:      Num
@@ -47,11 +48,11 @@ export interface AdminDashboardRpc {
 }
 
 /** jsonb → number: bigint/numeric podem vir como string; ausente vira 0. */
-const int = (v: Num): number => {
+export const int = (v: Num): number => {
   const n = Number(v ?? 0)
   return Number.isFinite(n) ? n : 0
 }
-const numOrNull = (v: Num): number | null => {
+export const numOrNull = (v: Num): number | null => {
   if (v === null || v === undefined || v === '') return null
   const n = Number(v)
   return Number.isFinite(n) ? n : null
@@ -104,6 +105,7 @@ export function mapAdminDashboard(raw: AdminDashboardRpc, f: DashboardFilters): 
         dueSoon:    int(attention.awaiting.dueSoon),
         overdue:    int(attention.awaiting.overdue),
         noDeadline: int(attention.awaiting.noDeadline),
+        foreverFlow: int(attention.awaiting.foreverFlow),
       },
       decidedBacklog: {
         total:       int(attention.decidedBacklog.total),
@@ -129,6 +131,7 @@ export function mapAdminDashboard(raw: AdminDashboardRpc, f: DashboardFilters): 
       received:            compared(cur, prev, 'received', 'count'),
       decidedByClient:     compared(cur, prev, 'decidedByClient', 'count'),
       decidedAuto:         compared(cur, prev, 'decidedAuto', 'count'),
+      decidedByOperator:   compared(cur, prev, 'decidedByOperator', 'count'),
       processed:           compared(cur, prev, 'processed', 'count'),
       medianDecisionHours: compared(cur, prev, 'medianDecisionHours', 'hours'),
       medianProcessHours:  compared(cur, prev, 'medianProcessHours', 'hours'),

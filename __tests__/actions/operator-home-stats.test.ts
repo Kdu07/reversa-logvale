@@ -13,14 +13,17 @@ type Call = [string, unknown[]]
 type Result = { data?: unknown; count?: number | null; error?: { message: string } | null }
 let respond: (calls: Call[]) => Result
 const builders: Call[][] = []
+/** Linha de millenium_settings (null = fluxo Forever sem configuração). */
+let settingsRow: Record<string, unknown> | null = null
 
 function builder() {
   const calls: Call[] = []
   builders.push(calls)
   const b: Record<string, unknown> = {}
-  for (const m of ['select', 'eq', 'gte', 'gt', 'is', 'order', 'limit']) {
+  for (const m of ['select', 'eq', 'gte', 'gt', 'is', 'order', 'limit', 'or']) {
     b[m] = (...args: unknown[]) => { calls.push([m, args]); return b }
   }
+  b.maybeSingle = () => Promise.resolve({ data: settingsRow, error: null })
   b.then = (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) =>
     Promise.resolve({ error: null, ...respond(calls) }).then(resolve, reject)
   return b
@@ -74,6 +77,7 @@ beforeEach(() => {
     profile: { id: 'op-1', role: 'operator', active: true, full_name: 'Op', phone: null, terms_accepted_at: null, created_at: '' },
   })
   respond = defaultRespond
+  settingsRow = null
 })
 
 afterEach(() => {
@@ -178,5 +182,26 @@ describe('getOperatorHomeStatsAction', () => {
     const result = await getOperatorHomeStatsAction()
 
     expect(result).toEqual({ error: 'not authenticated' })
+  })
+})
+
+describe('aguardando cliente sem o fluxo Forever', () => {
+  const awaitingQueries = () =>
+    builders.filter((c) => has(c, 'eq', 'status', 'awaiting_decision'))
+
+  it('fluxo ligado: as duas contagens de aguardando excluem o Forever', async () => {
+    settingsRow = { active: true, grace_minutes: 10, max_attempts: 18, depositor_id: 'dep-fl', since: '2026-11-01T03:00:00Z' }
+    const result = await getOperatorHomeStatsAction() as OperatorHomeStats
+    expect(result.awaiting).toEqual({ total: 20, withoutKey: 3 })
+    const qs = awaitingQueries()
+    expect(qs).toHaveLength(2)
+    for (const q of qs) {
+      expect(q).toContainEqual(['or', ['depositor_id.is.null,depositor_id.neq.dep-fl,received_at.lt."2026-11-01T03:00:00.000Z"']])
+    }
+  })
+
+  it('fluxo desligado: contagens como antes', async () => {
+    await getOperatorHomeStatsAction()
+    for (const q of awaitingQueries()) expect(q.some(([m]) => m === 'or')).toBe(false)
   })
 })

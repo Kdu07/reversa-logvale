@@ -61,7 +61,10 @@ export interface ReportSummary {
   itemTotal:        number
   byStatus:         Record<ReturnStatus, number>
   byDecision:       Record<ReturnDecision, number>
+  /** Quem decidiu: o cliente, o job de 72h ou o operador (fluxo Forever). */
+  clientCount:      number
   autoCount:        number
+  operatorCount:    number
   autoRate:         number | null
   avgDecisionHours: number | null
   avgProcessHours:  number | null
@@ -92,7 +95,9 @@ export function summarize(rows: ReportReturnRow[]): ReportSummary {
 
   let itemTotal      = 0
   let decidedTotal   = 0
+  let clientCount    = 0
   let autoCount      = 0
+  let operatorCount  = 0
   const decisionHours: number[] = []
   const processHours:  number[] = []
 
@@ -103,7 +108,9 @@ export function summarize(rows: ReportReturnRow[]): ReportSummary {
 
     if (row.decidedAt) {
       decidedTotal++
-      if (row.decidedByType === 'auto') autoCount++
+      if (row.decidedByType === 'client')   clientCount++
+      if (row.decidedByType === 'auto')     autoCount++
+      if (row.decidedByType === 'operator') operatorCount++
       decisionHours.push(hoursBetween(row.receivedAt, row.decidedAt))
       if (row.processedAt) processHours.push(hoursBetween(row.decidedAt, row.processedAt))
     }
@@ -114,7 +121,9 @@ export function summarize(rows: ReportReturnRow[]): ReportSummary {
     itemTotal,
     byStatus,
     byDecision,
+    clientCount,
     autoCount,
+    operatorCount,
     autoRate:         decidedTotal > 0 ? round1((autoCount / decidedTotal) * 100) : null,
     avgDecisionHours: average(decisionHours),
     avgProcessHours:  average(processHours),
@@ -164,8 +173,12 @@ function summarySheet(rows: ReportReturnRow[], meta: ReportMeta): XLSX.WorkSheet
     ['Por decisão'],
     ...DECISIONS.map((decision) => [DECISION_LABELS[decision], s.byDecision[decision]]),
     [],
+    ['Quem decidiu'],
+    [DECIDED_BY_LABELS.client,       s.clientCount],
+    ['Automático (72h)',             s.autoCount],
+    [DECIDED_BY_LABELS.operator,     s.operatorCount],
+    [],
     ['Indicadores'],
-    ['Decisões automáticas (72h)', s.autoCount],
     ['Taxa de auto-decisão',       s.autoRate === null ? '—' : `${s.autoRate.toString().replace('.', ',')}%`],
     ['Tempo médio até decisão',    hours(s.avgDecisionHours)],
     ['Tempo médio até tratativa',  hours(s.avgProcessHours)],
@@ -220,13 +233,14 @@ function byDepositorSheet(rows: ReportReturnRow[]): XLSX.WorkSheet {
     'Reembalagem':   d.byDecision.repackage,
     'Reenvio':       d.byDecision.reship,
     '% Automáticas': d.autoRate === null ? '—' : `${d.autoRate.toString().replace('.', ',')}%`,
+    'Pelo operador': d.operatorCount,
   }))
 
   const ws = XLSX.utils.json_to_sheet(json)
   ws['!cols'] = [
     { wch: 34 }, { wch: 20 }, { wch: 12 }, { wch: 10 }, { wch: 12 }, { wch: 12 },
     { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 13 }, { wch: 10 },
-    { wch: 14 },
+    { wch: 14 }, { wch: 14 },
   ]
   return ws
 }

@@ -34,15 +34,18 @@ let calls: Call[] = []
 let queryResult: { data: unknown; count?: number | null; error: unknown } = {
   data: [], count: 0, error: null,
 }
+/** Linha de millenium_settings (null = fluxo Forever sem configuração). */
+let settingsRow: Record<string, unknown> | null = null
 
 function makeQueryBuilder() {
   const builder: Record<string, unknown> = {}
-  for (const method of ['select', 'eq', 'order', 'range', 'ilike', 'gte', 'lte', 'not', 'gt', 'is']) {
+  for (const method of ['select', 'eq', 'order', 'range', 'ilike', 'gte', 'lte', 'not', 'gt', 'is', 'or']) {
     builder[method] = (...args: unknown[]) => {
       calls.push([method, args])
       return builder
     }
   }
+  builder.maybeSingle = () => Promise.resolve({ data: settingsRow, error: null })
   builder.then = (
     onFulfilled: (v: unknown) => unknown,
     onRejected?: (e: unknown) => unknown,
@@ -86,6 +89,7 @@ beforeEach(() => {
   currentUser.profile.role = 'operator'
   getCurrentUserMock.mockImplementation(() => Promise.resolve(currentUser))
   queryResult = { data: [], count: 0, error: null }
+  settingsRow = null
   vi.mocked(buildSignedUrlMap).mockResolvedValue(new Map())
 })
 
@@ -322,5 +326,31 @@ describe('getMyReturnDepositorsAction', () => {
   it('devolve lista vazia sem propagar exceção', async () => {
     getCurrentUserMock.mockRejectedValue(new Error('sessão expirada'))
     expect(await getMyReturnDepositorsAction()).toEqual([])
+  })
+})
+
+describe('escopo pending sem o fluxo Forever', () => {
+  const ON = { active: true, grace_minutes: 10, max_attempts: 18, depositor_id: 'dep-fl', since: '2026-11-01T03:00:00Z' }
+  const EXPECTED = ['depositor_id.is.null,depositor_id.neq.dep-fl,received_at.lt."2026-11-01T03:00:00.000Z"']
+
+  it('lista e filtro de depositantes excluem o Forever com o fluxo ligado', async () => {
+    settingsRow = ON
+    await getMyReturnsAction({ scope: 'pending' })
+    expect(allArgsOf('or')).toEqual([EXPECTED])
+
+    calls = []
+    await getMyReturnDepositorsAction('pending')
+    expect(allArgsOf('or')).toEqual([EXPECTED])
+  })
+
+  it('escopo mine nunca exclui; fluxo desligado também não', async () => {
+    settingsRow = ON
+    await getMyReturnsAction()
+    expect(allArgsOf('or')).toEqual([])
+
+    settingsRow = null
+    calls = []
+    await getMyReturnsAction({ scope: 'pending' })
+    expect(allArgsOf('or')).toEqual([])
   })
 })

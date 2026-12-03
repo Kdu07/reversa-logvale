@@ -9,19 +9,20 @@ describe('parseAdminReturnsParams', () => {
   it('lê e valida todos os filtros', () => {
     expect(parseAdminReturnsParams({
       rv: ' RV-1 ', status: 'decided', page: '3', depositor: DEP, from: '2026-11-01', to: '2026-11-17',
-      decision: 'discard', condition: 'damaged', nokey: '1', deadline: 'urgent',
+      decision: 'discard', condition: 'damaged', nokey: '1', deadline: 'urgent', forever: 'nf_pronta',
     })).toEqual({
       rv: 'RV-1', status: 'decided', page: 3, depositorId: DEP, from: '2026-11-01', to: '2026-11-17',
-      decision: 'discard', condition: 'damaged', noKey: true, deadline: 'urgent',
+      decision: 'discard', condition: 'damaged', noKey: true, deadline: 'urgent', forever: 'nf_pronta',
     })
   })
 
   it('ignora valores inválidos', () => {
     expect(parseAdminReturnsParams({
       status: 'x', page: '-2', depositor: 'abc', from: '01/11/2026', decision: 'x', condition: 'x', nokey: 'true', deadline: 'x',
+      forever: 'x',
     })).toEqual({
       rv: '', status: null, page: 1, depositorId: null, from: null, to: null,
-      decision: null, condition: null, noKey: false, deadline: null,
+      decision: null, condition: null, noKey: false, deadline: null, forever: null,
     })
   })
 })
@@ -86,5 +87,38 @@ describe('deadlineOrExpression', () => {
       `and(or(and(decision_deadline_from.is.null,received_at.lt.${h48}),decision_deadline_from.lt.${h48}),` +
       'or(depositor_id.is.null,depositor_id.not.in.(a,b)))',
     )
+  })
+})
+
+describe('filtro do fluxo Forever', () => {
+  it('aceita estágio, awaiting e all; ida e volta com o parser', () => {
+    for (const v of ['nf_pronta', 'falha', 'concluida', 'awaiting', 'all']) {
+      const f = parseAdminReturnsParams({ forever: v, from: '2026-11-01' })
+      expect(f.forever).toBe(v)
+      const qs = new URLSearchParams(adminReturnsHref(f).split('?')[1])
+      expect(parseAdminReturnsParams(Object.fromEntries(qs))).toEqual(f)
+    }
+  })
+
+  it('vira chip removível com o rótulo do estágio', () => {
+    const chips = extraFilterChips(parseAdminReturnsParams({ forever: 'nf_pronta', decision: 'discard' }), null)
+    const chip  = chips.find((c) => c.key === 'forever')!
+    expect(chip.label).toBe('Forever: NF pronta')
+    expect(chip.href).not.toContain('forever=')
+    expect(chip.href).toContain('decision=discard')
+    expect(extraFilterChips(parseAdminReturnsParams({ forever: 'all' }), null)[0].label).toBe('Fluxo Forever')
+    expect(extraFilterChips(parseAdminReturnsParams({ forever: 'awaiting' }), null)[0].label).toBe('Forever: aguardando decisão')
+  })
+
+  it('prazo deixa o fluxo Forever de fora quando ele está ligado', () => {
+    const now = new Date('2026-11-17T18:00:00.000Z')
+    const notForever = `depositor_id.is.null,depositor_id.neq.${DEP},received_at.lt."2026-11-10T03:00:00.000Z"`
+    expect(deadlineOrExpression('overdue', now, [], notForever)).toBe(
+      'and(or(and(decision_deadline_from.is.null,received_at.lt."2026-11-14T18:00:00.000Z"),' +
+      'decision_deadline_from.lt."2026-11-14T18:00:00.000Z"),' +
+      `or(${notForever}))`,
+    )
+    // Desligado: igual a antes.
+    expect(deadlineOrExpression('overdue', now, [], null)).toBe(deadlineOrExpression('overdue', now, []))
   })
 })

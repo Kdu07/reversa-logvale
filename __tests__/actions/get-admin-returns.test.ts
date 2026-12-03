@@ -21,6 +21,10 @@ const ilikeCalls: unknown[][] = []
 const eqCalls:    unknown[][] = []
 const calls:      unknown[][] = []
 let depositorsResult: { data: unknown; error: unknown } = { data: [], error: null }
+/** Tabelas/views consultadas, em ordem. */
+const tables:     string[] = []
+/** Linha de millenium_settings (null = fluxo Forever sem configuração). */
+let settingsRow: Record<string, unknown> | null = null
 
 function builder() {
   const b: Record<string, unknown> = {}
@@ -28,7 +32,7 @@ function builder() {
   for (const m of ['select', 'order', 'range']) b[m] = vi.fn(chain)
   b.ilike = vi.fn((c: string, v: unknown) => { ilikeCalls.push([c, v]); return b })
   b.eq    = vi.fn((c: string, v: unknown) => { eqCalls.push([c, v]); return b })
-  for (const m of ['gt', 'is', 'gte', 'lte', 'or']) {
+  for (const m of ['gt', 'is', 'gte', 'lte', 'or', 'in']) {
     b[m] = vi.fn((...args: unknown[]) => { calls.push([m, ...args]); return b })
   }
   b.then  = (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) =>
@@ -39,6 +43,10 @@ function builder() {
 vi.mock('@/lib/supabase/server', () => ({
   createClient: vi.fn(() => ({
     from: (table: string) => {
+      tables.push(table)
+      if (table === 'millenium_settings') {
+        return { select: () => ({ maybeSingle: () => Promise.resolve({ data: settingsRow, error: null }) }) }
+      }
       if (table !== 'depositors') return builder()
       const d: Record<string, unknown> = {}
       d.select = vi.fn(() => d)
@@ -61,6 +69,8 @@ beforeEach(() => {
   ilikeCalls.length = 0
   eqCalls.length = 0
   calls.length = 0
+  tables.length = 0
+  settingsRow = null
   depositorsResult = { data: [], error: null }
   asManager()
   returnsResult = { data: [], count: 0, error: null }
@@ -168,5 +178,45 @@ describe('getAdminReturnsAction', () => {
     const result = await getAdminReturnsAction()
 
     expect(result).toEqual({ error: 'Acesso negado' })
+  })
+})
+
+describe('fluxo Forever na lista do admin', () => {
+  it('forever=<estágio> lê a view returns_forever filtrando o estágio', async () => {
+    await getAdminReturnsAction({ forever: 'nf_pronta' })
+    expect(tables).toContain('returns_forever')
+    expect(tables).not.toContain('returns')
+    expect(eqCalls).toContainEqual(['flow_stage', 'nf_pronta'])
+  })
+
+  it('forever=awaiting pega os estágios de quem aguarda decisão; all não filtra estágio', async () => {
+    await getAdminReturnsAction({ forever: 'awaiting' })
+    const inCall = calls.find((c) => c[0] === 'in')
+    expect(inCall?.[1]).toBe('flow_stage')
+    expect(inCall?.[2]).toEqual(['nf_pronta', 'falha', 'sem_automacao', 'carencia', 'buscando'])
+
+    calls.length = 0
+    eqCalls.length = 0
+    await getAdminReturnsAction({ forever: 'all' })
+    expect(calls.find((c) => c[0] === 'in')).toBeUndefined()
+    expect(eqCalls.find((c) => c[0] === 'flow_stage')).toBeUndefined()
+  })
+
+  it('sem o filtro, continua lendo returns', async () => {
+    await getAdminReturnsAction({ status: 'decided' })
+    expect(tables).toEqual(['returns'])
+  })
+
+  it('prazo com o fluxo ligado deixa as devoluções Forever de fora', async () => {
+    settingsRow = { active: true, grace_minutes: 10, max_attempts: 18, depositor_id: 'dep-fl', since: '2026-11-01T03:00:00Z' }
+    await getAdminReturnsAction({ deadline: 'overdue' })
+    const or = calls.find((c) => c[0] === 'or')
+    expect(or?.[1]).toContain('or(depositor_id.is.null,depositor_id.neq.dep-fl,received_at.lt."2026-11-01T03:00:00.000Z")')
+  })
+
+  it('prazo com o fluxo desligado: sem exclusão do Forever', async () => {
+    await getAdminReturnsAction({ deadline: 'overdue' })
+    const or = calls.find((c) => c[0] === 'or')
+    expect(or?.[1]).not.toContain('neq')
   })
 })
