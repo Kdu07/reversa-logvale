@@ -8,6 +8,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog'
 import { DecisionPill } from '@/components/shared/decision-pill'
 import { EmptyState } from '@/components/shared/empty-state'
+import { InvoiceNumberCell } from '@/components/shared/invoice-number-cell'
 import { PhotoGallery } from '@/components/shared/photo-gallery'
 import { PhotoThumbs } from '@/components/shared/photo-thumbs'
 import { DownloadXmlButton } from '@/components/shared/download-xml-button'
@@ -152,6 +153,7 @@ export function ReturnsAdminTable({
               <tr className="text-left border-b bg-muted/30">
                 <th className="px-4 py-2.5 text-xs font-medium text-muted-foreground uppercase tracking-wider whitespace-nowrap">{t.colDate}</th>
                 <th className="px-4 py-2.5 text-xs font-medium text-muted-foreground uppercase tracking-wider">{t.colRv}</th>
+                <th className="px-4 py-2.5 text-xs font-medium text-muted-foreground uppercase tracking-wider whitespace-nowrap">{t.colInvoiceNumber}</th>
                 <th className="px-4 py-2.5 text-xs font-medium text-muted-foreground uppercase tracking-wider">{t.colStatus}</th>
                 <th className="px-4 py-2.5 text-xs font-medium text-muted-foreground uppercase tracking-wider">{t.colDecision}</th>
                 <th className="px-4 py-2.5 text-xs font-medium text-muted-foreground uppercase tracking-wider">{t.colOperator}</th>
@@ -164,6 +166,9 @@ export function ReturnsAdminTable({
                 <tr key={r.id} className="hover:bg-muted/30 transition-colors ease-quint">
                   <td className="px-4 py-2.5 text-muted-foreground whitespace-nowrap text-xs">{formatDate(r.receivedAt)}</td>
                   <td className="px-4 py-2.5 font-mono font-medium">{r.rv}</td>
+                  <td className="px-4 py-2.5 whitespace-nowrap">
+                    <InvoiceNumberCell accessKey={r.accessKey} />
+                  </td>
                   <td className="px-4 py-2.5">
                     <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${STATUS_CLASS[r.status]}`}>
                       <span className="h-1.5 w-1.5 rounded-full bg-current" />

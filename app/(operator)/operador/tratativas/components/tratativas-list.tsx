@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { DecisionPill } from '@/components/shared/decision-pill'
 import { Badge } from '@/components/ui/badge'
 import { EmptyState } from '@/components/shared/empty-state'
+import { InvoiceNumberCell } from '@/components/shared/invoice-number-cell'
 import { useBarcodeScanner } from '@/hooks/use-barcode-scanner'
 import { useAudioFeedback } from '@/hooks/use-audio-feedback'
 import { DetailsModal } from './details-modal'
@@ -172,6 +173,7 @@ export function TrativasList({
             <thead>
               <tr className="border-b bg-muted/30">
                 <th className="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider">RV</th>
+                <th className="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider whitespace-nowrap">Nº NF Origem</th>
                 <th className="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider">Decisão</th>
                 <th className="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider whitespace-nowrap">Data Decisão</th>
                 <th className="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider">Depositante</th>
@@ -184,6 +186,9 @@ export function TrativasList({
                 <tr key={row.id} className="hover:bg-muted/30 transition-colors ease-quint">
                   <td className="px-3 py-2.5">
                     <span className="font-mono font-medium text-foreground">{row.rv}</span>
+                  </td>
+                  <td className="px-3 py-2.5 whitespace-nowrap">
+                    <InvoiceNumberCell accessKey={row.accessKey} />
                   </td>
                   <td className="px-3 py-2.5">
                     <div className="flex items-center gap-1.5 flex-wrap">

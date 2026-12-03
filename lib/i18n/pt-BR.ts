@@ -246,6 +246,7 @@ export const ptBR = {
       title:       'Devoluções',
       colDate:     'Data',
       colRv:       'RV',
+      colInvoiceNumber: 'Nº NF Origem',
       colStatus:   'Status',
       colDecision: 'Decisão',
       colOperator: 'Operador',

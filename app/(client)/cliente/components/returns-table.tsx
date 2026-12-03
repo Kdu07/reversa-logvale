@@ -15,7 +15,7 @@ import { DownloadXmlButton } from '@/components/shared/download-xml-button'
 import { CopyButton } from '@/components/shared/copy-button'
 import { ItemConditionBadge } from '@/components/shared/item-condition-badge'
 import { formatDate, xmlDownloadName, reshipLabelDownloadName, reshipDanfeDownloadName } from '@/lib/format'
-import { accessKeyInvoiceNumber } from '@/lib/access-key'
+import { InvoiceNumberCell } from '@/components/shared/invoice-number-cell'
 import { Inbox, ChevronLeft, ChevronRight } from 'lucide-react'
 import type { ReturnRow, DepositorOption } from '../actions'
 import type { ReturnDecision, IdentifierType } from '@/types'
@@ -96,17 +96,6 @@ function IdentifierTag({ row }: { row: ReturnRow }) {
           Cliente: {row.finalCustomerName}
         </span>
       )}
-    </span>
-  )
-}
-
-function InvoiceNumberCell({ accessKey }: { accessKey: string | null }) {
-  const number = accessKeyInvoiceNumber(accessKey)
-  if (!number) return <span className="text-muted-foreground">—</span>
-  return (
-    <span className="inline-flex items-center gap-1">
-      <span className="font-mono text-xs">{number}</span>
-      <CopyButton value={number} title="Copiar Nº NF Origem" className="shrink-0" />
     </span>
   )
 }

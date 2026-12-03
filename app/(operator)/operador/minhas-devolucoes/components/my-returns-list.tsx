@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { DecisionPill } from '@/components/shared/decision-pill'
 import { EmptyState } from '@/components/shared/empty-state'
+import { InvoiceNumberCell } from '@/components/shared/invoice-number-cell'
 import { useBarcodeScanner } from '@/hooks/use-barcode-scanner'
 import { useAudioFeedback } from '@/hooks/use-audio-feedback'
 import { DetailsModal } from './details-modal'
@@ -265,6 +266,7 @@ export function MyReturnsList({
               <tr className="border-b bg-muted/30 text-left">
                 <th className="px-4 py-2.5 text-xs font-medium text-muted-foreground uppercase tracking-wider whitespace-nowrap">Data</th>
                 <th className="px-4 py-2.5 text-xs font-medium text-muted-foreground uppercase tracking-wider">RV</th>
+                <th className="px-4 py-2.5 text-xs font-medium text-muted-foreground uppercase tracking-wider whitespace-nowrap">Nº NF Origem</th>
                 <th className="px-4 py-2.5 text-xs font-medium text-muted-foreground uppercase tracking-wider">Status</th>
                 <th className="px-4 py-2.5 text-xs font-medium text-muted-foreground uppercase tracking-wider">Decisão</th>
                 <th className="px-4 py-2.5 text-xs font-medium text-muted-foreground uppercase tracking-wider">Depositante</th>
@@ -280,6 +282,9 @@ export function MyReturnsList({
                 <tr key={row.id} className="hover:bg-muted/30 transition-colors ease-quint">
                   <td className="px-4 py-2.5 text-muted-foreground whitespace-nowrap text-xs">{formatDate(row.receivedAt)}</td>
                   <td className="px-4 py-2.5 font-mono font-medium text-foreground">{row.rv}</td>
+                  <td className="px-4 py-2.5 whitespace-nowrap">
+                    <InvoiceNumberCell accessKey={row.accessKey} />
+                  </td>
                   <td className="px-4 py-2.5">
                     <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${STATUS_CLASS[row.status]}`}>
                       <span className="h-1.5 w-1.5 rounded-full bg-current" />
