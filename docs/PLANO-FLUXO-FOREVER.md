@@ -87,59 +87,66 @@ Reenvio não aparece: é só da Blackskull. A regra fica numa função pura
 
 ## 5. Fases de implementação
 
-### Fase 0 — Preparação
-- [ ] Commitar as correções de 03/12 que estão pendentes na worktree (com o seu OK).
-- [ ] Rebasear a branch na `main` atual (`062f918`, coluna "Nº NF Origem"), que mexe nas mesmas tabelas.
+### Fase 0 — Preparação ✅
+- [x] Correções de 03/12 commitadas (`de0387a`) + este plano (`2d4879b`).
+- [x] Branch rebaseada na `main` (`062f918`, coluna "Nº NF Origem"), sem conflito.
 
-### Fase A — Banco
+### Fase A — Banco ✅
 
-A `028` ainda não foi aplicada em nenhum banco, então é **editada no lugar**. As outras
+A `028` ainda não foi aplicada em nenhum banco, então foi **editada no lugar**. As outras
 são novas.
 
-**`028_millenium_return_invoice.sql` (editar)**
-- [ ] `returns.return_invoice_last_checked_at timestamptz`, `returns.return_invoice_last_error text`.
-- [ ] `returns.return_invoice_grace_from timestamptz` (início da carência) + trigger
-  `BEFORE INSERT OR UPDATE OF access_key, depositor_id, item_count, mismatched_item_count`:
-  quando algum desses campos muda e a emissão ainda não foi pedida
-  (`return_invoice_requested_at is null`), grava `now()`.
-  - Cobre o recebimento, a chave informada depois (`informAccessKeyAction` do cliente, `updateReturnAction` do operador/admin), a troca de depositante para Forever e a troca de estado (ex.: Caixa vazia → Bom).
-  - Qualquer devolução que **entra** na fila ganha os 10 min inteiros para conferência.
-- [ ] Tabela `millenium_settings`, uma linha só (`id boolean primary key default true check (id)`):
-  `active boolean`, `depositor_id uuid`, `since timestamptz`, `grace_minutes int default 10`,
-  `max_attempts int default 18`, `pilot_rvs text[] default '{}'`. RLS: leitura para
-  operador e gestor, escrita só para gestor. O go-live é feito por SQL, sem tela.
-- [ ] Tabela `millenium_runs` (`started_at`, `finished_at`, `http_status`, `stopped text`,
-  `stats jsonb`, `dry_run bool`), para o aviso de integração parada. Leitura para
-  operador e gestor. Limpeza de linhas com mais de 7 dias feita pelo próprio worker.
+**`028_millenium_return_invoice.sql` (editada)**
+- [x] `returns.return_invoice_last_checked_at`, `returns.return_invoice_last_error`.
+- [x] `returns.return_invoice_grace_from` (início da carência) + trigger `returns_millenium_tracking`
+  (`BEFORE INSERT OR UPDATE OF access_key, depositor_id, item_count, mismatched_item_count, return_invoice_xml_url`):
+  - no INSERT, a carência começa no `received_at`;
+  - no UPDATE, quando um desses campos **muda de valor** e a emissão ainda não foi pedida
+    (`return_invoice_requested_at is null`), a carência recomeça em `now()`. Cobre a chave
+    informada depois (cliente ou operador/admin), a troca de depositante e a troca de estado;
+  - devoluções antigas ficam com `null` = conta de `received_at` (sem backfill).
+- [x] `returns.return_invoice_saved_at` (novo, não estava no plano): preenchido pela mesma trigger
+  quando `return_invoice_xml_url` passa a ter valor, por qualquer caminho (worker, anexo, decisão).
+  É a base dos tempos "recebimento→NF" e "NF→decisão" do dashboard.
+- [x] `millenium_settings` (linha única): `active`, `depositor_id`, `since`, `grace_minutes` (10),
+  `max_attempts` (18), `pilot_rvs`. Ativa exige depositante + virada (constraint).
+  - RLS: **leitura para qualquer autenticado** (e não só equipe): o RLS do cliente em `returns` e
+    as views rodam como o próprio usuário e precisam dela. Nada sensível.
+  - Escrita só para gerente. O go-live é feito por SQL, sem tela.
+- [x] `millenium_runs` + função `millenium_health()` → `never` / `stale` (última run há mais de
+  30 min) / `failing` (última run ≥ 500 ou morreu) / `ok`, com `failingSince` e o motivo.
+  Leitura só para operador e gerente.
 
 **`029_decision_source_operator.sql` (nova, sozinha)**
-- [ ] `alter type decision_source add value 'operator'`. Fica num arquivo próprio porque o
-  valor novo não pode ser usado na mesma transação em que é criado.
+- [x] `alter type decision_source add value if not exists 'operator'`.
 
 **`030_forever_flow.sql` (nova)**
-- [ ] `is_forever_flow(depositor_id uuid, received_at timestamptz) returns boolean`
-  (`stable`, `security definer`): `settings.active and depositor_id = settings.depositor_id and received_at >= settings.since`.
-- [ ] View `returns_forever` **com `security_invoker = on`**, para respeitar o RLS do
-  cliente. Sem isso a view rodaria como dona e vazaria devoluções de outros clientes.
-  Colunas: id, rv, status, decision, `nf_stage`, `flow_stage`, motivo, tentativas,
-  `emission_at` (fim da carência), trava etc.
-- [ ] Policy `clients decide their returns`: acrescentar `and not is_forever_flow(depositor_id, received_at)`
-  no `using`, para que o cliente não consiga decidir nem pela API.
-- [ ] `job_auto_decision()` e view `returns_needing_warning`: ignorar `is_forever_flow(...)`,
-  ou seja, sem 72h e sem e-mail de 48h para essas devoluções.
-- [ ] `get_admin_dashboard` (`create or replace`):
-  - devoluções do fluxo Forever saem dos baldes de prazo (vencidas / a vencer) e entram num contador `foreverFlow`;
-  - `decidedByOperator` entra ao lado de `decidedByClient` / `decidedAuto`.
-- [ ] Nova RPC `get_forever_dashboard(p_from, p_to)` (`security definer`, só para gestor
-  ativo), com o conteúdo da Fase F.
+- [x] Duas views, ambas com `security_invoker = on`:
+  - `returns_millenium`: devoluções no **escopo** da integração (depositante + virada),
+    **ligada ou não**, com `in_flow`, `nf_stage`, `nf_reason`, `flow_stage`, `emission_at` e
+    `millenium_max_attempts`. É a fila do worker, inclusive no ensaio com a integração desligada;
+  - `returns_forever`: as mesmas, só com a integração ativa. É o que o app lê.
+- [x] `is_forever_flow(depositor_id, received_at)`: SQL simples, sem `security definer`, para o
+  planner poder embutir. A configuração já é legível por qualquer autenticado.
+- [x] Policy `clients decide their returns` com `and not is_forever_flow(...)`.
+- [x] `job_auto_decision()` e `returns_needing_warning` ignoram o fluxo Forever.
+- [x] `get_admin_dashboard`: `awaiting.foreverFlow` (fora de vencidas / a vencer / no prazo /
+  sem prazo e do quadro "Vencidas e a vencer") + `volume.*.decidedByOperator`.
+- [x] `get_forever_dashboard(p_from, p_to)`: `settings`, `health`, `now` (estágios, NF pronta
+  há > 24 h, falhas por motivo, fora da automação por motivo) e `period` (recebidas, NFs
+  automáticas / manuais / sem NF, decisões, medianas recebimento→NF, NF→decisão, decisão→tratativa).
 
-**Validação:** rodar 028–030 num Postgres local em Docker, como no teste ponta a ponta
-de 03/12. Cenários:
-- os estágios da view;
-- o cliente lendo pela view, vendo só as devoluções dele;
-- o cliente tentando decidir uma devolução do fluxo Forever, e sendo barrado;
-- o job de 72h e o aviso de 48h ignorando o fluxo Forever;
-- a trigger de `return_invoice_grace_from`.
+**Validação** ✅: harness em `supabase/harness/` (Postgres 16 em Docker + o mínimo do Supabase;
+ver o README). Aplica **todas** as migrations 000→030 num banco novo e roda 77 cenários:
+- estágios de cada caso;
+- trigger da carência e de `saved_at`;
+- piloto;
+- índice único da emissão e a constraint de `active`;
+- RLS: cliente Forever, outro cliente, operador, gerente e anon;
+- jobs de 72h e de 48h;
+- os dois dashboards e a saúde da integração.
+
+Todos passam, e 028–030 podem ser reaplicadas sem erro.
 
 ### Fase B — Worker (`supabase/functions/millenium-return-invoice/`)
 - [ ] Ler a configuração de `millenium_settings`, não mais dos secrets.
