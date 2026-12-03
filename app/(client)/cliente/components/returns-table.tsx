@@ -16,6 +16,8 @@ import { CopyButton } from '@/components/shared/copy-button'
 import { ItemConditionBadge } from '@/components/shared/item-condition-badge'
 import { formatDate, xmlDownloadName, reshipLabelDownloadName, reshipDanfeDownloadName } from '@/lib/format'
 import { InvoiceNumberCell } from '@/components/shared/invoice-number-cell'
+import { CLIENT_STAGE_LABELS, STAGE_BADGE_CLASS, type FlowStage } from '@/lib/forever-flow'
+import { cn } from '@/lib/utils'
 import { Inbox, ChevronLeft, ChevronRight, Search } from 'lucide-react'
 import type { ReturnRow, DepositorOption } from '../actions'
 import type { ReturnDecision, IdentifierType } from '@/types'
@@ -102,6 +104,30 @@ function IdentifierTag({ row }: { row: ReturnRow }) {
   )
 }
 
+/**
+ * Fluxo Forever: a Logvale decide (operador, com a NF de devolução automática).
+ * No lugar dos botões, o cliente acompanha o estágio e baixa a NF assim que
+ * ela existe. Sem motivo técnico: isso fica para a equipe.
+ */
+function ForeverStageCell({ row, stage }: { row: ReturnRow; stage: FlowStage }) {
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <span className={cn('inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap', STAGE_BADGE_CLASS[stage])}>
+        {CLIENT_STAGE_LABELS[stage]}
+      </span>
+      <span className="text-[11px] text-muted-foreground">Decisão feita pela Logvale</span>
+      {row.returnInvoiceXmlPath && (
+        <DownloadXmlButton
+          path={row.returnInvoiceXmlPath}
+          filename={xmlDownloadName(row.rv, 'devolucao')}
+          label="NF de devolução"
+          className="text-primary hover:underline text-xs font-medium disabled:opacity-50"
+        />
+      )}
+    </div>
+  )
+}
+
 export function ReturnsTable({
   rows,
   total,
@@ -152,7 +178,7 @@ export function ReturnsTable({
 
   return (
     <div className="space-y-4">
-      {mode === 'pending' && !(rows.length > 0 && rows.every((r) => r.noDecisionDeadline)) && (
+      {mode === 'pending' && !(rows.length > 0 && rows.every((r) => r.noDecisionDeadline || r.foreverStage)) && (
         <div className="flex items-start gap-2.5 rounded-lg border border-info/30 bg-info/10 px-4 py-3 text-sm text-info">
           <span className="mt-0.5 shrink-0 text-base">ℹ</span>
           <span>Devoluções sem decisão em 72h são automaticamente armazenadas para tratativas.</span>
@@ -356,21 +382,25 @@ export function ReturnsTable({
                   {mode === 'pending' && (
                     <>
                       <td className="px-3 py-2.5">
-                        <div className="flex flex-wrap gap-1">
-                          {decisionButtonsFor(row).map((btn) => (
-                            <button
-                              key={btn.decision}
-                              type="button"
-                              onClick={() => setSelectedDecision({ row, decision: btn.decision })}
-                              className={`px-2.5 py-1 rounded-md text-xs transition-colors ease-quint ${btn.className}`}
-                            >
-                              {btn.label}
-                            </button>
-                          ))}
-                        </div>
+                        {row.foreverStage ? (
+                          <ForeverStageCell row={row} stage={row.foreverStage} />
+                        ) : (
+                          <div className="flex flex-wrap gap-1">
+                            {decisionButtonsFor(row).map((btn) => (
+                              <button
+                                key={btn.decision}
+                                type="button"
+                                onClick={() => setSelectedDecision({ row, decision: btn.decision })}
+                                className={`px-2.5 py-1 rounded-md text-xs transition-colors ease-quint ${btn.className}`}
+                              >
+                                {btn.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap">
-                        {row.noDecisionDeadline ? (
+                        {row.noDecisionDeadline || row.foreverStage ? (
                           <span className="text-xs text-muted-foreground">Sem prazo</span>
                         ) : (
                           <CountdownTimer receivedAt={row.deadlineFrom ?? row.receivedAt} />
@@ -386,6 +416,9 @@ export function ReturnsTable({
                             <DecisionPill decision={row.decision} />
                             {row.decidedByType === 'auto' && (
                               <Badge variant="secondary" className="text-[10px] px-1.5 py-0">Auto</Badge>
+                            )}
+                            {row.decidedByType === 'operator' && (
+                              <Badge variant="secondary" className="text-[10px] px-1.5 py-0">Logvale</Badge>
                             )}
                           </div>
                         ) : '—'}

@@ -5,7 +5,11 @@ import { submitDecisionAction } from '@/app/(client)/cliente/actions'
 const mockEq2   = vi.fn()
 const mockEq1   = vi.fn().mockReturnValue({ eq: mockEq2 })
 const mockUpdate = vi.fn().mockReturnValue({ eq: mockEq1 })
-const mockFrom   = vi.fn().mockReturnValue({ update: mockUpdate })
+// returns_forever: a devolução está no fluxo Forever? (null = não)
+const mockForever = vi.fn()
+const mockFrom   = vi.fn((table: string) => table === 'returns_forever'
+  ? { select: () => ({ eq: () => ({ maybeSingle: mockForever }) }) }
+  : { update: mockUpdate })
 
 const mockDownload = vi.fn()
 
@@ -31,6 +35,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mockEq2.mockResolvedValue({ error: null })
   mockDownload.mockResolvedValue({ data: null, error: { message: 'not found' } })
+  mockForever.mockResolvedValue({ data: null, error: null })
 })
 
 describe('submitDecisionAction', () => {
@@ -100,6 +105,20 @@ describe('submitDecisionAction', () => {
 
     expect(result).toHaveProperty('error')
     expect((result as { error: string }).error).toContain('XML')
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('recusa devolução do fluxo Forever (quem decide é a Logvale)', async () => {
+    mockClient('client')
+    mockForever.mockResolvedValue({ data: { id: 'ret-1' }, error: null })
+
+    const result = await submitDecisionAction({
+      returnId:             'ret-1',
+      decision:             'store_for_handling',
+      returnInvoiceXmlPath: null,
+    })
+
+    expect(result).toEqual({ error: 'Esta devolução é decidida pela Logvale.' })
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 

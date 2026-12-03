@@ -16,7 +16,10 @@ const mockUpdate    = vi.fn().mockReturnValue({ eq: mockUpdateEq1 })
 const mockSingle    = vi.fn()
 const mockSelectEq  = vi.fn().mockReturnValue({ single: mockSingle })
 const mockSelect    = vi.fn().mockReturnValue({ eq: mockSelectEq })
-const mockFrom      = vi.fn().mockReturnValue({ update: mockUpdate, select: mockSelect })
+// returns_forever: nenhuma devolução destes testes está no fluxo Forever
+const mockFrom      = vi.fn((table: string) => table === 'returns_forever'
+  ? { select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: null }) }) }) }
+  : { update: mockUpdate, select: mockSelect })
 
 vi.mock('@/lib/supabase/server', () => ({
   createClient: vi.fn(() => ({ from: mockFrom })),

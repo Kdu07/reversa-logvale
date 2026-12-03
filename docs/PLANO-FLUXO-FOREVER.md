@@ -248,18 +248,26 @@ em `get-trativas.test.ts`), harness SQL com 99 cenários (seção O: o caminho d
 operador com o RLS real), `tsc`, `lint` e `build` ok. A tela não foi aberta no navegador: não há
 Supabase local com as migrations 028–030.
 
-### Fase D — Cliente
-- [ ] `getClientReturnsAction`: trazer `flow_stage` (via `returns_forever`) e a flag `foreverFlow`.
-- [ ] `returns-table`: nas linhas `foreverFlow`, mostrar o **badge de estágio** no lugar dos
-  botões, com a mensagem "Decisão feita pela Logvale" e sem contagem de prazo. O download
-  da NF de devolução aparece assim que existir.
-- [ ] `submitDecisionAction`: recusar devolução do fluxo Forever ("Esta devolução é decidida pela Logvale").
-- [x] (feito na Fase B) Desfazer o `milleniumAuto`, que tornava o anexo opcional no modal do cliente: com D1 e D2, nenhuma devolução do fluxo do cliente tem NF automática.
-  - Fica o ajuste "nunca gravar `null` em `return_invoice_xml_url`", que é inofensivo.
-  - `lib/env.ts` perde as variáveis `MILLENIUM_*`.
-- [ ] Notas Pendentes: continua aceitando chave de devolução Forever (D4). Nada muda na tela.
-- [ ] `DECIDED_BY_LABELS.operator = 'Operador (Logvale)'` no histórico e na exportação XLSX do cliente.
-  O rótulo já existe (Fase C) e a exportação usa `DECIDED_BY_LABELS`; falta o selo na tabela do histórico.
+### Fase D — Cliente ✅
+- [x] `getClientReturnsAction`: `foreverStage` em cada pendente, lido de `returns_forever` (como o
+  próprio cliente, RLS valendo) só para os ids da página. Erro ao ler a view → `null`, e quem
+  barra é o servidor.
+- [x] `returns-table` (pendentes): nas linhas do fluxo Forever, no lugar dos botões, o **badge do
+  estágio** com o rótulo do cliente (`CLIENT_STAGE_LABELS`: "Buscando NF", "Falha ao buscar NF",
+  "Em análise pela Logvale", "NF emitida — aguardando decisão"), "Decisão feita pela Logvale" e o
+  download da NF de devolução assim que ela existe. "Sem prazo" no lugar da contagem; o aviso das
+  72h some quando todas as linhas são sem prazo ou Forever. Sem motivo técnico para o cliente.
+- [x] `submitDecisionAction`: recusa devolução do fluxo Forever ("Esta devolução é decidida pela
+  Logvale"), depois das validações de entrada. O RLS já barrava, mas em silêncio (0 linhas e `ok`).
+- [x] (feito na Fase B) `milleniumAuto` desfeito, `MILLENIUM_*` fora de `lib/env.ts`.
+  Fica o ajuste "nunca gravar `null` em `return_invoice_xml_url`".
+- [x] Notas Pendentes: continua aceitando a chave de devolução Forever (D4). Só textos: a
+  decidida pela Logvale mostra "(pela Logvale)" e as descrições citam a Logvale.
+- [x] Histórico: selo **"Logvale"** nas decisões do operador (ao lado do "Auto"); a exportação
+  XLSX usa `DECIDED_BY_LABELS` ("Operador (Logvale)").
+
+**Validação** ✅: 646 testes (novos: estágio Forever nas pendências, erro da view, recusa na
+decisão do cliente), `tsc`, `lint` e `build` ok. Tela não aberta no navegador.
 
 ### Fase E — Edição (`lib/actions/edit-return.ts`, `lib/return-edit.ts`, `EditReturnDialog`)
 - [ ] Com `return_invoice_requested_at` preenchido: chave, depositante e estado dos itens

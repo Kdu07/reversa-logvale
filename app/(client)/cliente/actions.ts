@@ -13,6 +13,7 @@ import { readReturnInvoiceKey, resolveReturnInvoiceKeys } from '@/lib/return-inv
 import {
   DECIDED_BY_LABELS, IDENTIFIER_TYPE_LABELS, formatDate, originNfLabel, returnNfLabel,
 } from '@/lib/format'
+import type { FlowStage } from '@/lib/forever-flow'
 import type { ReturnDecision, DecisionSource, IdentifierType } from '@/types'
 
 export interface ReturnRow {
@@ -44,6 +45,10 @@ export interface ReturnRow {
   /** Base do prazo de 72h (decision_deadline_from ?? received_at — migration
    *  022: pode ser reiniciada ao trocar o depositante). Só nas pendências. */
   deadlineFrom?:   string
+  /** Estágio no fluxo Forever (view `returns_forever`, migration 030): quem
+   *  decide é a Logvale; o cliente só acompanha. null = fluxo normal. Só nas
+   *  pendências. */
+  foreverStage?:   FlowStage | null
   /** Etiqueta de reenvio (PDF em `reship-files`) — só nas decididas como Reenvio. */
   reshipLabelPath?: string | null
   /** DANFE anexada no Reenvio (PDF em `reship-files`). */
@@ -95,6 +100,39 @@ function resolvePhotos(
     .map((p) => itemMap.get(p.storage_path) ?? '')
     .filter(Boolean)
   return { boxUrls, itemUrls }
+}
+
+/**
+ * Estágio das devoluções do fluxo Forever entre `ids` (as demais não aparecem
+ * na view). Roda como o cliente: o RLS de `returns` vale na view
+ * (security_invoker). Erro → mapa vazio, e a recusa fica com o servidor.
+ */
+async function readForeverStages(
+  supabase: ReturnType<typeof createClient>,
+  ids:      string[],
+): Promise<Map<string, FlowStage>> {
+  const stages = new Map<string, FlowStage>()
+  if (ids.length === 0) return stages
+  const { data, error } = await supabase
+    .from('returns_forever')
+    .select('id, flow_stage')
+    .in('id', ids)
+  if (error) return stages
+  for (const r of (data ?? []) as { id: string; flow_stage: FlowStage }[]) stages.set(r.id, r.flow_stage)
+  return stages
+}
+
+/** Devolução do fluxo Forever — quem decide é a Logvale (migration 030). */
+async function isForeverFlowReturn(
+  supabase: ReturnType<typeof createClient>,
+  returnId: string,
+): Promise<boolean> {
+  const { data } = await supabase
+    .from('returns_forever')
+    .select('id')
+    .eq('id', returnId)
+    .maybeSingle()
+  return !!data
 }
 
 export async function getClientReturnsAction(
@@ -174,9 +212,10 @@ export async function getClientReturnsAction(
       }
     }
 
-    const [boxMap, itemMap] = await Promise.all([
+    const [boxMap, itemMap, foreverStages] = await Promise.all([
       buildSignedUrlMap(supabase, 'box-photos',  boxPaths),
       buildSignedUrlMap(supabase, 'item-photos', itemPaths),
+      readForeverStages(supabase, allReturns.map((r) => r.id as string)),
     ])
 
     const rows: ReturnRow[] = allReturns.map((r) => {
@@ -206,6 +245,7 @@ export async function getClientReturnsAction(
         reshipEnabled:  isReshipDepositor(dep?.cnpj, env.reshipDepositorCnpjs),
         noDecisionDeadline: dep?.no_decision_deadline === true,
         deadlineFrom:   r.decision_deadline_from ?? r.received_at,
+        foreverStage:   foreverStages.get(r.id as string) ?? null,
         decision:       null,
         decidedAt:      null,
         decidedByType:  null,
@@ -386,6 +426,12 @@ export async function submitDecisionAction(
       return { error: 'XML da NF de devolução é obrigatório para esta decisão.' }
     }
 
+    // Fluxo Forever: o RLS já barra o update, mas sem erro (0 linhas) — aqui a
+    // recusa fica explícita.
+    if (await isForeverFlowReturn(supabase, payload.returnId)) {
+      return { error: 'Esta devolução é decidida pela Logvale.' }
+    }
+
     const update: Record<string, unknown> = {
       status:          'decided',
       decision:        payload.decision,
@@ -397,8 +443,7 @@ export async function submitDecisionAction(
       update.reship_label_url = payload.reshipLabelPath
       update.reship_danfe_url = payload.reshipDanfePath
     } else {
-      // Nunca gravar null aqui: a coluna pode já ter um XML (ex.: o worker
-      // Millenium do fluxo Forever).
+      // Sem anexo a coluna não é tocada: nunca apagar um XML já gravado.
       // Chave da NF de devolução para os relatórios (best-effort: XML ilegível
       // não bloqueia a decisão — fica só sem a chave)
       if (payload.returnInvoiceXmlPath) {

@@ -36,7 +36,7 @@ export default async function PendingKeysPage() {
 
           <PendingKeysSection
             title="Aguardando decisão"
-            description="Devoluções que ainda esperam a sua decisão."
+            description="Devoluções que ainda aguardam decisão."
             emptyText="Nenhuma devolução aguardando decisão está sem chave."
             rows={result.awaiting}
             truncated={result.awaitingTruncated}
@@ -44,7 +44,7 @@ export default async function PendingKeysPage() {
 
           <PendingKeysSection
             title="Decididas"
-            description="Já decididas por você ou automaticamente após 72h — falta apenas a chave."
+            description="Já decididas (por você, pela Logvale ou automaticamente após 72h) — falta apenas a chave."
             emptyText="Nenhuma devolução decidida está sem chave."
             rows={result.decided}
             truncated={result.decidedTruncated}

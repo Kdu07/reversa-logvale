@@ -74,6 +74,7 @@ function PendingKeyCard({ row }: { row: PendingKeyRow }) {
           <DecisionPill decision={row.decision} />
           {row.decidedAt && <>em {formatDate(row.decidedAt)}</>}
           {row.decidedByType === 'auto' && <>(automático, após 72h)</>}
+          {row.decidedByType === 'operator' && <>(pela Logvale)</>}
         </p>
       )}
     </article>

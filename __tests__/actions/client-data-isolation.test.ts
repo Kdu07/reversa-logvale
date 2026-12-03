@@ -23,18 +23,21 @@ vi.mock('@/lib/supabase/storage', () => ({ buildSignedUrlMap: vi.fn() }))
 let returnsResult:    { data: unknown; count?: number; error: unknown }
 let cdResult:         { data: unknown; error?: unknown }
 let depositorsResult: { data: unknown; error?: unknown }
+/** Estágio das devoluções do fluxo Forever (view returns_forever). */
+let foreverResult:    { data: unknown; error?: unknown }
 
 function resultFor(table: string) {
   if (table === 'returns')           return returnsResult
   if (table === 'client_depositors') return cdResult
   if (table === 'depositors')        return depositorsResult
+  if (table === 'returns_forever')   return foreverResult
   return { data: null, error: null }
 }
 
 function builder(table: string) {
   const b: Record<string, unknown> = {}
   const chain = () => b
-  for (const m of ['select', 'eq', 'neq', 'gte', 'lte', 'ilike', 'order', 'range']) {
+  for (const m of ['select', 'eq', 'neq', 'gte', 'lte', 'ilike', 'order', 'range', 'in']) {
     b[m] = vi.fn(chain)
   }
   b.then = (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) =>
@@ -60,6 +63,7 @@ beforeEach(() => {
   returnsResult    = { data: [], count: 0, error: null }
   cdResult         = { data: [], error: null }
   depositorsResult = { data: [], error: null }
+  foreverResult    = { data: [], error: null }
   vi.mocked(buildSignedUrlMap).mockResolvedValue(new Map())
 })
 
@@ -149,6 +153,44 @@ describe('getClientReturnsAction', () => {
       ['r-ac', false],
       ['r-nl', false],
     ])
+  })
+
+  it('fluxo Forever: traz o estágio da view; as demais ficam com null', async () => {
+    const base = {
+      identifier_type: 'access_key', access_key: '4'.repeat(44), postal_code: null,
+      illegible_token: null, item_count: 1, damaged_item_count: 0,
+      received_at: '2025-01-01', invoice_xml_url: null, return_photos: [],
+      depositors: { razao_social: 'X', cnpj: '1', no_decision_deadline: false },
+    }
+    returnsResult = {
+      data: [
+        { ...base, id: 'r-fv', rv: 'RV-F', depositor_id: 'dep-f' },
+        { ...base, id: 'r-nm', rv: 'RV-N', depositor_id: 'dep-n' },
+      ],
+      count: 2, error: null,
+    }
+    foreverResult = { data: [{ id: 'r-fv', flow_stage: 'nf_pronta' }], error: null }
+
+    const result = await getClientReturnsAction()
+
+    const ok = result as { rows: { id: string; foreverStage?: string | null }[] }
+    expect(ok.rows.map((r) => [r.id, r.foreverStage])).toEqual([['r-fv', 'nf_pronta'], ['r-nm', null]])
+  })
+
+  it('erro ao ler a view não derruba a lista (o servidor recusa a decisão)', async () => {
+    returnsResult = {
+      data: [{
+        id: 'r-1', identifier_type: 'access_key', access_key: null, postal_code: null,
+        illegible_token: null, rv: 'RV-1', item_count: 1, received_at: '2025-01-01',
+        depositor_id: 'dep-1', depositors: null, return_photos: [],
+      }],
+      count: 1, error: null,
+    }
+    foreverResult = { data: null, error: { message: 'relation does not exist' } }
+
+    const result = await getClientReturnsAction()
+
+    expect((result as { rows: { foreverStage?: string | null }[] }).rows[0].foreverStage).toBeNull()
   })
 
   it('super user recebe todos os depositantes ativos', async () => {
