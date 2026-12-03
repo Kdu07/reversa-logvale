@@ -8,7 +8,12 @@ const { FOREVER_CNPJ } = vi.hoisted(() => ({ FOREVER_CNPJ: '11222333000181' }))
 vi.mock('@/lib/env', async (importActual) => {
   const actual = await importActual<typeof import('@/lib/env')>()
   return {
-    env: { ...actual.env, milleniumEnabled: true, milleniumDepositorCnpj: FOREVER_CNPJ },
+    env: {
+      ...actual.env,
+      milleniumEnabled:       true,
+      milleniumDepositorCnpj: FOREVER_CNPJ,
+      milleniumSince:         '2026-12-15T03:00:00.000Z',
+    },
   }
 })
 
@@ -39,8 +44,30 @@ function mockClient() {
   } as never)
 }
 
-function mockEligibility(data: { access_key: string | null; depositors: { cnpj: string } | null }) {
-  mockSingle.mockResolvedValue({ data, error: null })
+interface EligibilityRow {
+  rv:                            string
+  return_invoice_xml_url:        string | null
+  access_key:                    string | null
+  received_at:                   string
+  item_count:                    number
+  mismatched_item_count:         number | null
+  return_invoice_fetch_attempts: number
+  depositors:                    { cnpj: string; active: boolean } | null
+}
+
+const ELIGIBLE: EligibilityRow = {
+  rv:                            'RV100',
+  return_invoice_xml_url:        null,
+  access_key:                    '3'.repeat(44),
+  received_at:                   '2026-12-16T12:00:00.000Z',
+  item_count:                    2,
+  mismatched_item_count:         null,
+  return_invoice_fetch_attempts: 0,
+  depositors:                    { cnpj: FOREVER_CNPJ, active: true },
+}
+
+function mockEligibility(patch: Partial<EligibilityRow> = {}) {
+  mockSingle.mockResolvedValue({ data: { ...ELIGIBLE, ...patch }, error: null })
 }
 
 beforeEach(() => {
@@ -51,7 +78,7 @@ beforeEach(() => {
 describe('submitDecisionAction — NF de devolução automática (Millenium)', () => {
   it('aceita decisão sem anexo quando a devolução é elegível', async () => {
     mockClient()
-    mockEligibility({ access_key: '3'.repeat(44), depositors: { cnpj: FOREVER_CNPJ } })
+    mockEligibility()
 
     const result = await submitDecisionAction({
       returnId:             'ret-1',
@@ -66,7 +93,7 @@ describe('submitDecisionAction — NF de devolução automática (Millenium)', (
 
   it('continua exigindo o XML para devolução de outro depositante', async () => {
     mockClient()
-    mockEligibility({ access_key: '3'.repeat(44), depositors: { cnpj: '99888777000166' } })
+    mockEligibility({ depositors: { cnpj: '99888777000166', active: true } })
 
     const result = await submitDecisionAction({
       returnId:             'ret-1',
@@ -80,7 +107,7 @@ describe('submitDecisionAction — NF de devolução automática (Millenium)', (
 
   it('continua exigindo o XML quando a devolução não tem chave de acesso', async () => {
     mockClient()
-    mockEligibility({ access_key: null, depositors: { cnpj: FOREVER_CNPJ } })
+    mockEligibility({ access_key: null })
 
     const result = await submitDecisionAction({
       returnId:             'ret-1',
@@ -90,6 +117,43 @@ describe('submitDecisionAction — NF de devolução automática (Millenium)', (
 
     expect((result as { error: string }).error).toContain('XML')
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  // O modal não pode prometer uma NF que o worker nunca vai gerar: fora da
+  // fila dele (mesma regra — isMilleniumCandidate), o anexo volta a ser exigido.
+  it.each([
+    ['recebida antes de MILLENIUM_SINCE', { received_at: '2026-12-01T12:00:00.000Z' }],
+    ['tentativas esgotadas',              { return_invoice_fetch_attempts: 18 }],
+    ['Caixa vazia',                       { item_count: 0 }],
+    ['Produto não corresponde',           { mismatched_item_count: 1 }],
+    ['depositante inativo',               { depositors: { cnpj: FOREVER_CNPJ, active: false } }],
+  ] as [string, Partial<EligibilityRow>][])('exige o XML quando a devolução está fora da fila: %s', async (_label, patch) => {
+    mockClient()
+    mockEligibility(patch)
+
+    const result = await submitDecisionAction({
+      returnId:             'ret-1',
+      decision:             'return_to_stock',
+      returnInvoiceXmlPath: null,
+    })
+
+    expect((result as { error: string }).error).toContain('XML')
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('dispensa o anexo quando o worker já gravou o XML, mesmo fora da fila', async () => {
+    mockClient()
+    mockEligibility({ return_invoice_xml_url: 'millenium/ret-1.xml', return_invoice_fetch_attempts: 18 })
+
+    const result = await submitDecisionAction({
+      returnId:             'ret-1',
+      decision:             'discard',
+      returnInvoiceXmlPath: null,
+    })
+
+    expect(result).toEqual({ ok: true })
+    // Nunca apaga o XML que o worker gravou
+    expect(mockUpdate.mock.calls[0][0]).not.toHaveProperty('return_invoice_xml_url')
   })
 
   it('anexo manual (override) grava return_invoice_xml_url sem consultar elegibilidade', async () => {

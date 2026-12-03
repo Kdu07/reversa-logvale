@@ -9,10 +9,11 @@ liberados, e nem Vercel nem Supabase têm IP de saída fixo. A visão completa
 
 | Arquivo | Papel |
 |---|---|
-| `relay.js` | Servidor Node (zero deps): `POST /forward` autenticado → reexecuta no ERP (inclusive GET com body) |
+| `relay.js` | Servidor Node (zero deps): `POST /forward` autenticado → reexecuta no ERP (inclusive GET com body). Testado com um ERP falso em `__tests__/infra/millenium-relay.test.ts` |
 | `Caddyfile` | Bloco do site com TLS automático; `RELAY_DOMAIN` é substituído pelo `setup.sh` |
 | `millenium-relay.service` | Unit systemd (restart automático, hardening básico) |
 | `setup.sh` | Provisiona num Ubuntu 22.04/24.04 (Node, Caddy, serviço) sem atropelar o que já roda na instância |
+| `consulta.sh` | Consulta **só de leitura** (CONSULTAXMLDEV) de uma chave pelo relay local — para conferir a resposta real do ERP antes do go-live; não emite nada |
 
 Os arquivos desta pasta são versionados com fim de linha **LF**
 (`.gitattributes`) — com CRLF o `bash` do Linux quebra no `setup.sh`.
@@ -38,6 +39,10 @@ Os arquivos desta pasta são versionados com fim de linha **LF**
    `CADDY_BIND`, `SKIP_CADDY=1` — ver o cabeçalho do `setup.sh`.
 5. Smoke test: `curl https://relay.<domínio>/healthz` → `{"ok":true}`.
    Um `/forward` responderá `502 upstream_unreachable` até a TI liberar o IP.
+
+Para atualizar o `relay.js` (ex.: depois de mudanças nesta pasta): copiar a
+pasta de novo e rodar o mesmo `sudo ./setup.sh relay.<domínio>` — token,
+destino e porta são mantidos.
 
 Para trocar o destino do ERP depois (ex.: a TI confirmou outro host):
 `sudo ./setup.sh relay.<domínio> http://<novo-host>:6017` — o token é mantido.
@@ -81,14 +86,23 @@ ex.: filebrowser), então não conflita com nada exposto.
 POST /forward
 X-Relay-Token:   <RELAY_TOKEN>
 X-Target-Method: GET | POST
-X-Target-Path:   /api/MILLENIUM!TRQ_FACIL...   (prefixo obrigatório)
+X-Target-Path:   um dos dois endpoints da integração (CONSULTAXMLDEV / DEVOLUCAOINTEGRAL)
 Authorization:   Basic <credencial do ERP — repassada, não fica na instância>
 Content-Type:    application/json
 
 {"IDNFE":"<chave de acesso>"}
 ```
 
-Respostas: o status/corpo do ERP como vieram; `401` token inválido; `400`
-método/path fora do contrato; **`502 {"error":"upstream_unreachable"}` é
-reservado para "não alcancei o ERP"** — a Edge Function usa isso para saber que
-o POST de emissão não chegou (e pode repetir sem risco de duplicar NF).
+Respostas: o status/corpo do ERP como vieram (**sem** o header
+`X-Relay-Error`). Erros do próprio relay levam `X-Relay-Error: <código>`:
+
+| Status | Código | Significado para a emissão |
+|---|---|---|
+| `401` | `unauthorized` | token inválido — não foi repassado |
+| `400` | `bad_method` / `bad_path` | fora do contrato — não foi repassado |
+| `413` | `body_too_large` | não foi repassado |
+| `502` | `upstream_unreachable` | a conexão TCP com o ERP **nem abriu** (IP não liberado, ERP fora, timeout de conexão de 10 s) — **certeza de que não chegou**; a Edge Function pode repetir |
+| `504` | `upstream_no_response` | conectou, mas o ERP não respondeu em 30 s ou caiu no meio — **pode ter chegado**; a Edge Function nunca repete a emissão |
+
+Cada chamada abre uma conexão nova (`agent: false`): com keep-alive, um socket
+reaproveitado não diria se a request chegou a sair.

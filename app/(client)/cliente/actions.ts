@@ -10,6 +10,7 @@ import { buildSignedUrlMap } from '@/lib/supabase/storage'
 import { DECISION_LABELS, isReshipDepositor } from '@/lib/decisions'
 import { invoiceNumberLikePatterns } from '@/lib/access-key'
 import { readReturnInvoiceKey, resolveReturnInvoiceKeys } from '@/lib/return-invoice-key'
+import { isMilleniumCandidate, isMilleniumInvoicePath } from '@/supabase/functions/_shared/millenium'
 import {
   DECIDED_BY_LABELS, IDENTIFIER_TYPE_LABELS, formatDate, originNfLabel, returnNfLabel,
 } from '@/lib/format'
@@ -48,9 +49,9 @@ export interface ReturnRow {
   reshipLabelPath?: string | null
   /** DANFE anexada no Reenvio (PDF em `reship-files`). */
   reshipDanfePath?: string | null
-  /** NF de devolução gerada pela integração Millenium (docs/MILLENIUM.md):
-   *  quando true, o modal de decisão não exige o anexo do XML. Só é
-   *  calculado nas pendências (getClientReturnsAction). */
+  /** NF de devolução vem da integração Millenium (docs/MILLENIUM.md) — já
+   *  gerada ou ainda na fila do worker: o modal de decisão não exige o anexo
+   *  do XML. Só é calculado nas pendências (getClientReturnsAction). */
   milleniumAuto?:  boolean
   decision:       ReturnDecision | null
   decidedAt:      string | null
@@ -112,13 +113,14 @@ export async function getClientReturnsAction(
     const page     = Math.max(1, filters.page ?? 1)
     const offset   = (page - 1) * PAGE_SIZE
 
+    // return_invoice_fetch_attempts vem da migration 028 — aplicar antes do push
     let query = supabase
       .from('returns')
       .select(
         `id, identifier_type, access_key, postal_code, logistics_code, illegible_token,
          rv, item_count, damaged_item_count, mismatched_item_count, mismatch_description, received_at, decision_deadline_from, depositor_id, final_customer_name,
-         return_invoice_xml_url,
-         depositors!depositor_id(razao_social, cnpj, no_decision_deadline),
+         return_invoice_xml_url, return_invoice_fetch_attempts,
+         depositors!depositor_id(razao_social, cnpj, active, no_decision_deadline),
          return_photos(storage_path, photo_type, position)`,
         { count: 'exact' },
       )
@@ -187,7 +189,7 @@ export async function getClientReturnsAction(
       const photos = (r.return_photos as RawPhoto[]) ?? []
       const { boxUrls, itemUrls } = resolvePhotos(photos, boxMap, itemMap)
       const dep = r.depositors as unknown as
-        { razao_social: string; cnpj: string; no_decision_deadline?: boolean | null } | null
+        { razao_social: string; cnpj: string; active?: boolean | null; no_decision_deadline?: boolean | null } | null
       return {
         id:             r.id,
         identifierType: r.identifier_type as IdentifierType,
@@ -209,8 +211,7 @@ export async function getClientReturnsAction(
         reshipEnabled:  isReshipDepositor(dep?.cnpj, env.reshipDepositorCnpjs),
         noDecisionDeadline: dep?.no_decision_deadline === true,
         deadlineFrom:   r.decision_deadline_from ?? r.received_at,
-        milleniumAuto:
-          env.milleniumEnabled && !!r.access_key && dep?.cnpj === env.milleniumDepositorCnpj,
+        milleniumAuto:  milleniumAutoInvoice(r, dep),
         decision:       null,
         decidedAt:      null,
         decidedByType:  null,
@@ -366,10 +367,52 @@ async function isReshipAllowedReturn(
   return isReshipDepositor(dep?.cnpj, env.reshipDepositorCnpjs)
 }
 
+interface MilleniumEligibilityRow {
+  rv:                            string
+  return_invoice_xml_url:        string | null
+  access_key:                    string | null
+  received_at:                   string
+  item_count:                    number
+  mismatched_item_count:         number | null
+  return_invoice_fetch_attempts: number | null
+}
+
 /**
- * Elegível à NF de devolução automática (integração Millenium): devolução do
- * depositante configurado, identificada por chave de acesso. Revalidado no
- * servidor — a flag `milleniumAuto` da row é só para a UI.
+ * A NF de devolução vem da integração Millenium (docs/MILLENIUM.md)? Sim quando
+ * o worker já gravou o XML, ou quando a devolução ainda está na fila dele —
+ * pela MESMA regra da Edge Function (isMilleniumCandidate: data de corte,
+ * tentativas, Caixa vazia/Produto não corresponde fora). Se as duas
+ * divergissem, o modal dispensaria o anexo de uma NF que nunca vai chegar.
+ * Integração desligada (env ausente) = comportamento de sempre: anexo exigido.
+ */
+function milleniumAutoInvoice(
+  r: MilleniumEligibilityRow,
+  dep: { cnpj: string; active?: boolean | null } | null,
+): boolean {
+  if (!env.milleniumEnabled || !env.milleniumDepositorCnpj || !env.milleniumSince) return false
+  if (isMilleniumInvoicePath(r.return_invoice_xml_url)) return true
+  return isMilleniumCandidate(
+    {
+      rv:                  r.rv,
+      depositorCnpj:       dep?.cnpj,
+      depositorActive:     dep?.active,
+      accessKey:           r.access_key,
+      receivedAt:          r.received_at,
+      itemCount:           r.item_count,
+      mismatchedItemCount: r.mismatched_item_count,
+      fetchAttempts:       r.return_invoice_fetch_attempts,
+    },
+    {
+      depositorCnpj: env.milleniumDepositorCnpj,
+      sinceIso:      env.milleniumSince,
+      onlyRvs:       env.milleniumOnlyRvs,
+    },
+  )
+}
+
+/**
+ * Revalida no servidor a dispensa do anexo — a flag `milleniumAuto` da row é
+ * só para a UI.
  */
 async function isMilleniumAutoReturn(
   supabase: ReturnType<typeof createClient>,
@@ -378,11 +421,15 @@ async function isMilleniumAutoReturn(
   if (!env.milleniumEnabled) return false
   const { data } = await supabase
     .from('returns')
-    .select('access_key, depositors!depositor_id(cnpj)')
+    .select(
+      `rv, return_invoice_xml_url, access_key, received_at, item_count, mismatched_item_count,
+       return_invoice_fetch_attempts, depositors!depositor_id(cnpj, active)`,
+    )
     .eq('id', returnId)
     .single()
-  const dep = data?.depositors as unknown as { cnpj: string } | null
-  return Boolean(data?.access_key && dep?.cnpj === env.milleniumDepositorCnpj)
+  if (!data) return false
+  const dep = data.depositors as unknown as { cnpj: string; active?: boolean | null } | null
+  return milleniumAutoInvoice(data as unknown as MilleniumEligibilityRow, dep)
 }
 
 export async function submitDecisionAction(

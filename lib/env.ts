@@ -1,3 +1,5 @@
+import { parseMilleniumSince, parseRvList } from '@/supabase/functions/_shared/millenium'
+
 const required = [
   'NEXT_PUBLIC_SUPABASE_URL',
   'NEXT_PUBLIC_SUPABASE_ANON_KEY',
@@ -93,11 +95,18 @@ export const env = {
     .map((c) => c.replace(/\D/g, ''))
     .filter((c) => c.length === 14),
   // Millenium (ERP Forever Liss) — NF de devolução automática. O app só precisa do
-  // CNPJ do depositante para marcar a elegibilidade (modal de decisão sem anexo);
-  // a busca do XML roda na Edge Function millenium-return-invoice via relay de IP
-  // fixo. Ausente => tudo segue no fluxo manual. Ver docs/MILLENIUM.md.
+  // CNPJ do depositante e da data de corte para calcular a elegibilidade (modal de
+  // decisão sem anexo) com a MESMA regra da Edge Function millenium-return-invoice,
+  // que busca o XML via relay de IP fixo. Qualquer um ausente => tudo segue no
+  // fluxo manual. Ver docs/MILLENIUM.md.
   milleniumDepositorCnpj: (process.env.MILLENIUM_DEPOSITOR_CNPJ ?? '').replace(/\D/g, '') || undefined,
-  milleniumEnabled: Boolean((process.env.MILLENIUM_DEPOSITOR_CNPJ ?? '').replace(/\D/g, '')),
+  milleniumSince: parseMilleniumSince(process.env.MILLENIUM_SINCE) ?? undefined,
+  // Piloto: só estas RVs (o mesmo valor do secret da Edge Function). Vazio = todas.
+  milleniumOnlyRvs: parseRvList(process.env.MILLENIUM_ONLY_RVS),
+  milleniumEnabled: Boolean(
+    (process.env.MILLENIUM_DEPOSITOR_CNPJ ?? '').replace(/\D/g, '') &&
+    parseMilleniumSince(process.env.MILLENIUM_SINCE),
+  ),
   mailEnabled: Boolean(
     process.env.SMTP_HOST && (
       // senha de app (SMTP_USER + SMTP_PASS) …

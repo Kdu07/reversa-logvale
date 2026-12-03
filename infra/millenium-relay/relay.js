@@ -8,110 +8,187 @@
  * real — inclusive o GET **com body** do CONSULTAXMLDEV, que fetch/undici
  * recusam mas o http.request nativo aceita.
  *
- * Não é um proxy aberto: exige X-Relay-Token, só aceita paths
- * /api/MILLENIUM!TRQ_FACIL* e o destino vem exclusivamente do env
- * MILLENIUM_TARGET. A credencial Basic do ERP não fica aqui — é repassada
- * do chamador. O status 502 com {"error":"upstream_unreachable"} é
- * reservado para "não alcancei o ERP" (a EF usa isso para saber que o
- * POST de emissão NÃO chegou e pode repetir com segurança).
+ * Não é um proxy aberto: exige X-Relay-Token, só aceita os paths exatos de
+ * ALLOWED_PATHS e o destino vem exclusivamente do env MILLENIUM_TARGET. A
+ * credencial Basic do ERP não fica aqui — é repassada do chamador.
+ *
+ * Erros gerados pelo próprio relay levam o header X-Relay-Error (uma resposta
+ * sem ele veio do ERP, qualquer que seja o status). O POST de emissão tem
+ * efeito fiscal, então o relay distingue:
+ *   - 502 upstream_unreachable → a conexão TCP com o ERP NEM abriu: a request
+ *     certamente não chegou e a Edge Function pode repetir sem risco;
+ *   - 504 upstream_no_response → a conexão abriu e a request foi (ou pode ter
+ *     sido) entregue, mas o ERP não respondeu a tempo ou caiu no meio: PODE
+ *     ter chegado — nunca repetir uma emissão nesse caso.
  *
  * Env (via /etc/millenium-relay.env): RELAY_TOKEN, MILLENIUM_TARGET
  * (ex.: http://45.189.93.80:6017), PORT (default 8787 — a 8080 costuma
- * estar ocupada por outros serviços). Zero deps.
+ * estar ocupada por outros serviços). Opcionais: ALLOWED_PATHS (vírgula),
+ * CONNECT_TIMEOUT_MS (10 s), RESPONSE_TIMEOUT_MS (30 s). Zero deps.
+ *
+ * Sintaxe mantida compatível com o Node do apt das imagens Ubuntu.
  */
 'use strict'
 
 const http = require('http')
 const crypto = require('crypto')
 
-const PORT = Number(process.env.PORT || 8787)
-const TOKEN = process.env.RELAY_TOKEN
-const TARGET = process.env.MILLENIUM_TARGET
-const PATH_PREFIX = process.env.ALLOWED_PATH_PREFIX || '/api/MILLENIUM!TRQ_FACIL'
-const UPSTREAM_TIMEOUT_MS = 30_000
+const DEFAULT_ALLOWED_PATHS = [
+  '/api/MILLENIUM!TRQ_FACIL.MOVIMENTACAO.CONSULTAXMLDEV',
+  '/api/MILLENIUM!TRQ_FACIL.CHAMADOS.DEVOLUCAOINTEGRAL',
+]
 const MAX_BODY_BYTES = 1024 * 1024
 
-if (!TOKEN || !TARGET) {
-  console.error('[relay] RELAY_TOKEN e MILLENIUM_TARGET são obrigatórios (ver /etc/millenium-relay.env)')
-  process.exit(1)
-}
-const target = new URL(TARGET)
-
-function tokenOk(header) {
-  if (typeof header !== 'string' || header.length === 0) return false
-  // sha256 dos dois lados iguala os tamanhos para o timingSafeEqual
-  const a = crypto.createHash('sha256').update(header).digest()
-  const b = crypto.createHash('sha256').update(TOKEN).digest()
-  return crypto.timingSafeEqual(a, b)
+function sha256(value) {
+  return crypto.createHash('sha256').update(value).digest()
 }
 
-function send(res, status, body) {
+function sendJson(res, status, body, relayError) {
   const payload = JSON.stringify(body)
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) })
+  const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }
+  if (relayError) headers['X-Relay-Error'] = relayError
+  res.writeHead(status, headers)
   res.end(payload)
 }
 
-const server = http.createServer((req, res) => {
-  if (req.method === 'GET' && req.url === '/healthz') return send(res, 200, { ok: true })
-  if (req.method !== 'POST' || req.url !== '/forward') return send(res, 404, { error: 'not_found' })
-  if (!tokenOk(req.headers['x-relay-token'])) return send(res, 401, { error: 'unauthorized' })
+function relayError(res, status, code, detail) {
+  const body = { error: code }
+  if (detail) body.detail = detail
+  sendJson(res, status, body, code)
+}
 
-  const method = String(req.headers['x-target-method'] || '').toUpperCase()
-  const path = String(req.headers['x-target-path'] || '')
-  if (method !== 'GET' && method !== 'POST') return send(res, 400, { error: 'bad_method' })
-  if (!path.startsWith(PATH_PREFIX) || path.includes('..') || /\s/.test(path)) {
-    return send(res, 400, { error: 'bad_path' })
+/**
+ * Cria o servidor do relay (sem dar listen). Exportado para os testes
+ * (__tests__/infra/millenium-relay.test.ts); em produção o arquivo roda como
+ * script e o bloco `require.main === module` no fim sobe o servidor.
+ */
+function createRelay(options) {
+  const token = options.token
+  const target = new URL(options.target)
+  const allowedPaths = options.allowedPaths || DEFAULT_ALLOWED_PATHS
+  const connectTimeoutMs = options.connectTimeoutMs || 10000
+  const responseTimeoutMs = options.responseTimeoutMs || 30000
+  const log = options.log || console
+  const tokenHash = sha256(token)
+
+  function tokenOk(header) {
+    if (typeof header !== 'string' || header.length === 0) return false
+    // sha256 dos dois lados iguala os tamanhos para o timingSafeEqual
+    return crypto.timingSafeEqual(sha256(header), tokenHash)
   }
 
-  const chunks = []
-  let size = 0
-  req.on('data', (chunk) => {
-    size += chunk.length
-    if (size > MAX_BODY_BYTES) {
-      send(res, 413, { error: 'body_too_large' })
-      req.destroy()
-      return
-    }
-    chunks.push(chunk)
-  })
+  return http.createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/healthz') return sendJson(res, 200, { ok: true })
+    if (req.method !== 'POST' || req.url !== '/forward') return relayError(res, 404, 'not_found')
+    if (!tokenOk(req.headers['x-relay-token'])) return relayError(res, 401, 'unauthorized')
 
-  req.on('end', () => {
-    if (res.writableEnded) return
-    const body = Buffer.concat(chunks)
-    const started = Date.now()
+    const method = String(req.headers['x-target-method'] || '').toUpperCase()
+    const path = String(req.headers['x-target-path'] || '')
+    if (method !== 'GET' && method !== 'POST') return relayError(res, 400, 'bad_method')
+    if (allowedPaths.indexOf(path) === -1) return relayError(res, 400, 'bad_path')
 
-    const upstream = http.request(
-      {
-        hostname: target.hostname,
-        port: target.port || 80,
-        path,
-        method,
-        headers: {
-          'Content-Type': req.headers['content-type'] || 'application/json',
-          'Content-Length': body.length,
-          ...(req.headers.authorization ? { Authorization: req.headers.authorization } : {}),
-        },
-        timeout: UPSTREAM_TIMEOUT_MS,
-      },
-      (ures) => {
-        console.log(`[relay] ${method} ${path} -> ${ures.statusCode} (${Date.now() - started}ms)`)
-        res.writeHead(ures.statusCode || 502, {
-          'Content-Type': ures.headers['content-type'] || 'application/octet-stream',
-        })
-        ures.pipe(res)
-      },
-    )
-
-    upstream.on('timeout', () => upstream.destroy(new Error('upstream timeout')))
-    upstream.on('error', (err) => {
-      console.error(`[relay] ${method} ${path} -> upstream error: ${err.message}`)
-      if (!res.headersSent) send(res, 502, { error: 'upstream_unreachable', detail: err.message })
+    const chunks = []
+    let size = 0
+    let rejected = false
+    req.on('data', (chunk) => {
+      if (rejected) return
+      size += chunk.length
+      if (size > MAX_BODY_BYTES) {
+        rejected = true
+        relayError(res, 413, 'body_too_large')
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
     })
-    upstream.end(body)
-  })
-})
 
-// Só localhost: quem expõe é o Caddy (TLS) na frente
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`[relay] escutando em 127.0.0.1:${PORT} -> ${TARGET}`)
-})
+    req.on('end', () => {
+      if (rejected || res.writableEnded) return
+      const body = Buffer.concat(chunks)
+      const started = Date.now()
+      let connected = false
+      let connectTimer = null
+      let responseTimer = null
+      const clearTimers = () => {
+        if (connectTimer) clearTimeout(connectTimer)
+        if (responseTimer) clearTimeout(responseTimer)
+        connectTimer = responseTimer = null
+      }
+
+      const upstream = http.request(
+        {
+          hostname: target.hostname,
+          port: target.port || 80,
+          path,
+          method,
+          // Conexão nova a cada chamada: com keep-alive o socket reaproveitado
+          // não emite 'connect' e não daria para saber se a request saiu.
+          agent: false,
+          headers: {
+            'Content-Type': req.headers['content-type'] || 'application/json',
+            'Content-Length': body.length,
+            ...(req.headers.authorization ? { Authorization: req.headers.authorization } : {}),
+          },
+        },
+        (ures) => {
+          log.log(`[relay] ${method} ${path} -> ${ures.statusCode} (${Date.now() - started}ms)`)
+          res.writeHead(ures.statusCode || 502, {
+            'Content-Type': ures.headers['content-type'] || 'application/octet-stream',
+          })
+          ures.on('end', clearTimers)
+          ures.pipe(res)
+        },
+      )
+
+      connectTimer = setTimeout(() => upstream.destroy(new Error('connect timeout')), connectTimeoutMs)
+      upstream.on('socket', (socket) => {
+        socket.once('connect', () => {
+          connected = true
+          clearTimeout(connectTimer)
+          connectTimer = null
+          responseTimer = setTimeout(() => upstream.destroy(new Error('response timeout')), responseTimeoutMs)
+        })
+      })
+
+      upstream.on('error', (err) => {
+        clearTimers()
+        const phase = connected ? 'depois de conectar' : 'sem conectar'
+        log.error(`[relay] ${method} ${path} -> upstream error (${phase}): ${err.message}`)
+        if (res.headersSent) {
+          // O ERP já começou a responder e caiu no meio: corta a resposta
+          res.destroy(err)
+          return
+        }
+        if (connected) relayError(res, 504, 'upstream_no_response', err.message)
+        else relayError(res, 502, 'upstream_unreachable', err.message)
+      })
+      upstream.end(body)
+    })
+  })
+}
+
+module.exports = { createRelay, DEFAULT_ALLOWED_PATHS }
+
+if (require.main === module) {
+  const token = process.env.RELAY_TOKEN
+  const targetUrl = process.env.MILLENIUM_TARGET
+  if (!token || !targetUrl) {
+    console.error('[relay] RELAY_TOKEN e MILLENIUM_TARGET são obrigatórios (ver /etc/millenium-relay.env)')
+    process.exit(1)
+  }
+  const port = Number(process.env.PORT || 8787)
+  const allowedPaths = process.env.ALLOWED_PATHS
+    ? process.env.ALLOWED_PATHS.split(',').map((p) => p.trim()).filter(Boolean)
+    : DEFAULT_ALLOWED_PATHS
+  const server = createRelay({
+    token,
+    target: targetUrl,
+    allowedPaths,
+    connectTimeoutMs: Number(process.env.CONNECT_TIMEOUT_MS) || undefined,
+    responseTimeoutMs: Number(process.env.RESPONSE_TIMEOUT_MS) || undefined,
+  })
+  // Só localhost: quem expõe é o Caddy (TLS) na frente
+  server.listen(port, '127.0.0.1', () => {
+    console.log(`[relay] escutando em 127.0.0.1:${port} -> ${targetUrl}`)
+  })
+}

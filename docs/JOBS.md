@@ -60,7 +60,7 @@ supabase secrets set \
 
 > As variáveis `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` são injetadas automaticamente pelo runtime Supabase.
 
-A `millenium-return-invoice` tem secrets próprios (relay de IP fixo + credencial do ERP — ver `docs/MILLENIUM.md`). **Sem eles a function loga `disabled` e não faz nada** — pode ser deployada antes do go-live sem risco:
+A `millenium-return-invoice` tem secrets próprios (relay de IP fixo + credencial do ERP — ver `docs/MILLENIUM.md`). **Sem eles a function loga `disabled` e não faz nada** — pode ser deployada antes do go-live sem risco. `MILLENIUM_SINCE` vai também na Vercel, com o mesmo valor (o app usa para saber quais devoluções o worker atende):
 
 ```bash
 supabase secrets set \
@@ -68,7 +68,7 @@ supabase secrets set \
   MILLENIUM_RELAY_TOKEN=<token gerado pelo setup.sh no Lightsail> \
   MILLENIUM_BASIC_AUTH=<base64 de usuario:senha do ERP> \
   MILLENIUM_DEPOSITOR_CNPJ=<CNPJ da Forever Liss, 14 dígitos> \
-  MILLENIUM_SINCE=<data de corte ISO, ex.: 2026-09-01>
+  MILLENIUM_SINCE=<data de corte, ex.: 2026-12-15 (00:00 de São Paulo)>
 ```
 
 ---
