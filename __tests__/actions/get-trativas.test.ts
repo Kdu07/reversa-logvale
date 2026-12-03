@@ -44,6 +44,14 @@ vi.mock('@/lib/supabase/server', () => ({
   createClient: vi.fn(() => ({ from: () => builder() })),
 }))
 
+// Nomes que o operador não lê pelo RLS (cliente / outro operador) vêm do service role.
+const adminProfiles = [{ id: 'op-2', full_name: 'Operadora Beltrana' }, { id: 'cli-9', full_name: 'Cliente Sicrano' }]
+const adminIn = vi.fn((_col: string, ids: string[]) =>
+  Promise.resolve({ data: adminProfiles.filter((p) => ids.includes(p.id)), error: null }))
+vi.mock('@/lib/supabase/admin', () => ({
+  createAdminClient: () => ({ from: () => ({ select: () => ({ in: adminIn }) }) }),
+}))
+
 function asOperator() {
   getCurrentUser.mockResolvedValue({
     id: 'op-1', email: 'op@test.com',
@@ -124,6 +132,52 @@ describe('getTrativasAction', () => {
 
     const ok = result as { rows: { clientName: string | null }[] }
     expect(ok.rows[0].clientName).toBeNull()
+  })
+
+  it('decisão do operador (fluxo Forever): nome pelo service role, fora de clientName', async () => {
+    returnsResult = {
+      data: [
+        {
+          id: 'r-3', rv: 'RV-3', identifier_type: 'access_key', access_key: null,
+          postal_code: null, illegible_token: null, item_count: 1,
+          received_at: '2025-01-01', decided_at: '2025-01-02', decided_by_type: 'operator', decided_by: 'op-2',
+          decision: 'return_to_stock', depositor_id: 'dep-1',
+          depositors: { razao_social: 'Forever' }, profiles: null, return_photos: [],
+        },
+        {
+          id: 'r-4', rv: 'RV-4', identifier_type: 'access_key', access_key: null,
+          postal_code: null, illegible_token: null, item_count: 1,
+          received_at: '2025-01-01', decided_at: '2025-01-02', decided_by_type: 'client', decided_by: 'cli-9',
+          decision: 'discard', depositor_id: 'dep-1',
+          depositors: { razao_social: 'Acme' }, profiles: null, return_photos: [],
+        },
+      ],
+      count: 2, error: null,
+    }
+
+    const result = await getTrativasAction()
+
+    const ok = result as { rows: { decidedByType: string; clientName: string | null; operatorName: string | null }[] }
+    expect(ok.rows[0]).toMatchObject({ decidedByType: 'operator', clientName: null, operatorName: 'Operadora Beltrana' })
+    expect(ok.rows[1]).toMatchObject({ decidedByType: 'client', clientName: 'Cliente Sicrano', operatorName: null })
+    expect(adminIn).toHaveBeenCalledTimes(1)
+  })
+
+  it('não consulta o service role quando o nome já veio no embed', async () => {
+    returnsResult = {
+      data: [{
+        id: 'r-5', rv: 'RV-5', identifier_type: 'access_key', access_key: null,
+        postal_code: null, illegible_token: null, item_count: 1,
+        received_at: '2025-01-01', decided_at: '2025-01-02', decided_by_type: 'client', decided_by: 'cli-1',
+        decision: 'discard', depositor_id: 'dep-1',
+        depositors: { razao_social: 'Acme' }, profiles: { full_name: 'Cliente Fulano' }, return_photos: [],
+      }],
+      count: 1, error: null,
+    }
+
+    await getTrativasAction()
+
+    expect(adminIn).not.toHaveBeenCalled()
   })
 
   it('aplica filtro de RV via ilike', async () => {

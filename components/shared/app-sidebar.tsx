@@ -5,7 +5,7 @@ import { usePathname } from 'next/navigation'
 import {
   LayoutDashboard, PackageCheck, History, UserRound,
   ClipboardList, Boxes, Users, Building2, Inbox, HelpCircle, FileWarning,
-  FileSpreadsheet,
+  FileSpreadsheet, Truck,
 } from 'lucide-react'
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent,
@@ -18,7 +18,10 @@ import SignOutButton from './sign-out-button'
 import { cn } from '@/lib/utils'
 import type { UserRole } from '@/types'
 
-type NavItem = { title: string; url: string; icon: React.ElementType }
+/** Itens que só aparecem com o recurso ligado (ver `AppSidebarProps.features`). */
+type NavFeature = 'forever'
+
+type NavItem = { title: string; url: string; icon: React.ElementType; feature?: NavFeature }
 
 const NAV: Record<UserRole, { label: string; items: NavItem[] }[]> = {
   client: [
@@ -44,6 +47,7 @@ const NAV: Record<UserRole, { label: string; items: NavItem[] }[]> = {
         { title: 'Visão geral',       url: '/operador',                   icon: LayoutDashboard },
         { title: 'Recebimento',       url: '/operador/recebimento',       icon: PackageCheck    },
         { title: 'Tratativas',        url: '/operador/tratativas',        icon: ClipboardList   },
+        { title: 'Forever',           url: '/operador/forever',           icon: Truck, feature: 'forever' },
         { title: 'Minhas Devoluções', url: '/operador/minhas-devolucoes', icon: Boxes           },
       ],
     },
@@ -68,13 +72,18 @@ interface AppSidebarProps {
   email: string
   /** Contagens por url do item de menu. Zero ou ausente = sem badge. */
   badges?: Record<string, number>
+  /** Recursos ligados: `forever` = fluxo Forever ativo (millenium_settings.active). */
+  features?: Partial<Record<NavFeature, boolean>>
 }
 
-export function AppSidebar({ role, fullName, email, badges }: AppSidebarProps) {
+export function AppSidebar({ role, fullName, email, badges, features }: AppSidebarProps) {
   const { state } = useSidebar()
   const collapsed = state === 'collapsed'
   const pathname = usePathname()
-  const sections = NAV[role] ?? []
+  const sections = (NAV[role] ?? []).map((section) => ({
+    ...section,
+    items: section.items.filter((item) => !item.feature || features?.[item.feature]),
+  }))
 
   const isActive = (url: string) => {
     const exactRoots = ['/cliente', '/operador', '/admin']

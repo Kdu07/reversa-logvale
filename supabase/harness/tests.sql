@@ -267,4 +267,22 @@ update returns set access_key = pg_temp.k(47) where rv = 'RV-KREQ';
 select pg_temp.eq('K5 emissão já pedida: nada muda',
   (select return_invoice_xml_url || '/' || return_invoice_fetch_attempts from returns where rv = 'RV-KREQ'), 'millenium/kreq.xml/3');
 
+-- ─── O. Tela Forever do operador (o caminho das actions da Fase C) ───────
+set role authenticated;
+select set_config('request.jwt.claim.sub', 'aaaaaaaa-0000-0000-0000-000000000002', false);  -- operador
+select pg_temp.eq('O1 operador lê a saúde da integração', (millenium_health() ->> 'status') is not null, true);
+select pg_temp.eq('O2 operador conta por estágio', (select count(*) from returns_forever where flow_stage = 'falha') >= 1, true);
+with u as (update returns set return_invoice_fetch_attempts = 0, return_invoice_last_error = null
+             where rv = 'RV-FAIL' and return_invoice_fetch_attempts = 18 returning 1)
+  select pg_temp.eq('O3 operador zera as tentativas (Tentar de novo)', count(*), 1::bigint) from u;
+select pg_temp.eq('O4 volta para a busca, sem nova carência',
+  (select flow_stage from returns_forever where rv = 'RV-FAIL'), 'buscando');
+insert into return_edits (return_id, edited_by, changes)
+  select id, 'aaaaaaaa-0000-0000-0000-000000000002',
+         '[{"field":"invoice_attempts","label":"Tentativas da NF","from":"18","to":"0"}]'::jsonb
+  from returns where rv = 'RV-FAIL';
+select pg_temp.eq('O5 histórico gravado pelo operador',
+  (select count(*) from return_edits e join returns r on r.id = e.return_id where r.rv = 'RV-FAIL'), 1::bigint);
+reset role;
+
 select 'TODOS OS CENÁRIOS PASSARAM' as resultado;

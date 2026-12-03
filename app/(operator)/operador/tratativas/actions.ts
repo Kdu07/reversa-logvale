@@ -2,10 +2,11 @@
 
 import { revalidatePath } from 'next/cache'
 import { createClient } from '@/lib/supabase/server'
+import { createAdminClient } from '@/lib/supabase/admin'
 import { getCurrentUser } from '@/lib/supabase/get-current-user'
 import { isSuperUser } from '@/lib/auth/super'
 import { buildSignedUrlMap } from '@/lib/supabase/storage'
-import type { ReturnDecision, IdentifierType } from '@/types'
+import type { ReturnDecision, IdentifierType, DecisionSource } from '@/types'
 
 export interface TrativaRow {
   id:             string
@@ -23,11 +24,13 @@ export interface TrativaRow {
   mismatchDescription: string | null
   receivedAt:     string
   decidedAt:      string
-  decidedByType:  'client' | 'auto'
+  decidedByType:  DecisionSource
   decision:       ReturnDecision
   depositorId:    string | null
   depositorName:  string | null
   clientName:     string | null
+  /** Operador que decidiu (fluxo Forever, `decidedByType = 'operator'`). */
+  operatorName:   string | null
   finalCustomerName: string | null
   returnInvoiceXmlPath: string | null
   /** Etiqueta da decisão Reenvio (PDF em `reship-files`). */
@@ -62,7 +65,7 @@ export async function getTrativasAction(
       .from('returns')
       .select(
         `id, rv, identifier_type, access_key, postal_code, logistics_code, illegible_token,
-         item_count, damaged_item_count, mismatched_item_count, mismatch_description, received_at, decided_at, decided_by_type, decision,
+         item_count, damaged_item_count, mismatched_item_count, mismatch_description, received_at, decided_at, decided_by_type, decided_by, decision,
          depositor_id, return_invoice_xml_url, reship_label_url, reship_danfe_url, final_customer_name,
          depositors!depositor_id(razao_social),
          profiles!decided_by(full_name),
@@ -98,6 +101,25 @@ export async function getTrativasAction(
       buildSignedUrlMap(supabase, 'item-photos', itemPaths),
     ])
 
+    // O operador só lê o próprio profile (RLS): o nome de quem decidiu (cliente
+    // ou outro operador, no fluxo Forever) que não veio no embed sai do
+    // service role.
+    const deciderNames = new Map<string, string>()
+    const missingIds = new Set<string>()
+    for (const r of allReturns) {
+      const embedded = (r.profiles as unknown as { full_name: string } | null)?.full_name
+      if ((r.decided_by_type === 'client' || r.decided_by_type === 'operator') && r.decided_by && !embedded) {
+        missingIds.add(r.decided_by as string)
+      }
+    }
+    if (missingIds.size > 0) {
+      const { data: profiles } = await createAdminClient()
+        .from('profiles')
+        .select('id, full_name')
+        .in('id', Array.from(missingIds))
+      for (const p of (profiles ?? []) as { id: string; full_name: string }[]) deciderNames.set(p.id, p.full_name)
+    }
+
     const rows: TrativaRow[] = allReturns.map((r) => {
       const photos = (r.return_photos as { storage_path: string; photo_type: string; position: number }[]) ?? []
       const boxUrls = photos
@@ -113,6 +135,7 @@ export async function getTrativasAction(
 
       const dep    = r.depositors as unknown as { razao_social: string } | null
       const client = r.profiles   as unknown as { full_name: string }    | null
+      const deciderName = client?.full_name ?? deciderNames.get(r.decided_by as string) ?? null
 
       return {
         id:             r.id,
@@ -132,7 +155,8 @@ export async function getTrativasAction(
         decision:       r.decision,
         depositorId:    r.depositor_id,
         depositorName:  dep?.razao_social    ?? null,
-        clientName:     r.decided_by_type === 'client' ? (client?.full_name ?? null) : null,
+        clientName:     r.decided_by_type === 'client'   ? deciderName : null,
+        operatorName:   r.decided_by_type === 'operator' ? deciderName : null,
         finalCustomerName: r.final_customer_name ?? null,
         returnInvoiceXmlPath: r.return_invoice_xml_url ?? null,
         reshipLabelPath:      r.reship_label_url       ?? null,

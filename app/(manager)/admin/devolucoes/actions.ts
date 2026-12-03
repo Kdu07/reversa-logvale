@@ -6,14 +6,16 @@ import { buildSignedUrlMap } from '@/lib/supabase/storage'
 import { revalidatePath } from 'next/cache'
 import { dayBoundaryIso } from '@/lib/reports/period'
 import { deadlineOrExpression, type AdminReturnsFilters } from '@/lib/admin-returns-filters'
-import type { ReturnStatus, ReturnDecision, IdentifierType } from '@/types'
+import type { ReturnStatus, ReturnDecision, IdentifierType, DecisionSource } from '@/types'
 
 export interface AdminReturnRow {
   id:                  string
   rv:                  string
   status:              ReturnStatus
   decision:            ReturnDecision | null
-  decidedByType:       'client' | 'auto' | null
+  decidedByType:       DecisionSource | null
+  /** Operador que decidiu (fluxo Forever, `decidedByType = 'operator'`). */
+  deciderName:         string | null
   receivedAt:          string
   decidedAt:           string | null
   processedAt:         string | null
@@ -76,6 +78,7 @@ export async function getAdminReturnsAction(
          return_invoice_xml_url, reship_label_url, reship_danfe_url, final_customer_name,
          depositors!depositor_id(razao_social),
          profiles!received_by(full_name),
+         decider:profiles!decided_by(full_name),
          return_photos(photo_type, storage_path, position)`,
         { count: 'exact' },
       )
@@ -133,7 +136,10 @@ export async function getAdminReturnsAction(
         rv:                  r.rv,
         status:              r.status as ReturnStatus,
         decision:            r.decision as ReturnDecision | null,
-        decidedByType:       r.decided_by_type as 'client' | 'auto' | null,
+        decidedByType:       r.decided_by_type as DecisionSource | null,
+        deciderName:         r.decided_by_type === 'operator'
+          ? (r.decider as unknown as { full_name: string } | null)?.full_name ?? null
+          : null,
         receivedAt:          r.received_at,
         decidedAt:           r.decided_at,
         processedAt:         r.processed_at,

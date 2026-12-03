@@ -36,7 +36,7 @@ export default async function TratativasPage({
     <div className="space-y-6">
       <PageHeader
         title="Tratativas"
-        description="Devoluções com decisão do cliente pendentes de execução."
+        description="Devoluções decididas (pelo cliente ou, no fluxo Forever, pelo operador) pendentes de execução."
       />
       {'error' in result ? (
         <div className="rounded-lg border bg-destructive/10 border-destructive/30 p-6 text-center text-destructive text-sm">

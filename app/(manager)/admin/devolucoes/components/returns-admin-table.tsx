@@ -249,6 +249,9 @@ export function ReturnsAdminTable({
                 {detailsRow.decidedByType === 'auto' && (
                   <Badge variant="secondary" className="text-[10px] px-1.5">Auto</Badge>
                 )}
+                {detailsRow.decidedByType === 'operator' && (
+                  <Badge variant="secondary" className="text-[10px] px-1.5">Operador</Badge>
+                )}
               </div>
             </DialogHeader>
 
@@ -261,6 +264,9 @@ export function ReturnsAdminTable({
                 </div>
                 <InfoField label="Recebido em"  value={formatDate(detailsRow.receivedAt)} />
                 {detailsRow.decidedAt   && <InfoField label="Decisão em"    value={formatDate(detailsRow.decidedAt)} />}
+                {detailsRow.decidedByType === 'operator' && (
+                  <InfoField label="Decidido por" value={`Operador: ${detailsRow.deciderName ?? '—'}`} />
+                )}
                 {detailsRow.processedAt && <InfoField label="Processado em" value={formatDate(detailsRow.processedAt)} />}
                 <InfoField label="Itens" value={String(detailsRow.itemCount)} />
                 <InfoField label="Estado" value={itemConditionLabel(detailsRow.itemCount, detailsRow.damagedItemCount, detailsRow.mismatchedItemCount) ?? '—'} />

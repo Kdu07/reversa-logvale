@@ -11,6 +11,7 @@ import { useBarcodeScanner } from '@/hooks/use-barcode-scanner'
 import { useAudioFeedback } from '@/hooks/use-audio-feedback'
 import { DetailsModal } from './details-modal'
 import { DECISION_LABELS, RETURN_DECISIONS } from '@/lib/decisions'
+import { deciderLabel } from '@/lib/format'
 import { ClipboardList, Search, X, ChevronLeft, ChevronRight } from 'lucide-react'
 import type { ReturnDecision } from '@/types'
 import type { TrativaRow, TrativaDepositor } from '../actions'
@@ -177,7 +178,7 @@ export function TrativasList({
                 <th className="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider">Decisão</th>
                 <th className="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider whitespace-nowrap">Data Decisão</th>
                 <th className="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider">Depositante</th>
-                <th className="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider">Cliente</th>
+                <th className="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider whitespace-nowrap">Decidido por</th>
                 <th className="px-3 py-2.5" />
               </tr>
             </thead>
@@ -196,6 +197,9 @@ export function TrativasList({
                       {row.decidedByType === 'auto' && (
                         <Badge variant="secondary" className="text-[10px] px-1.5 py-0">Auto</Badge>
                       )}
+                      {row.decidedByType === 'operator' && (
+                        <Badge variant="secondary" className="text-[10px] px-1.5 py-0">Operador</Badge>
+                      )}
                     </div>
                   </td>
                   <td className="px-3 py-2.5 whitespace-nowrap text-muted-foreground">
@@ -205,7 +209,7 @@ export function TrativasList({
                     {row.depositorName ?? '—'}
                   </td>
                   <td className="px-3 py-2.5 text-muted-foreground">
-                    {row.clientName ?? (row.decidedByType === 'auto' ? 'Auto' : '—')}
+                    {deciderLabel(row)}
                   </td>
                   <td className="px-3 py-2.5 text-right">
                     <Button

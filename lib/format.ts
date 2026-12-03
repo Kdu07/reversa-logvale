@@ -8,10 +8,25 @@ export const IDENTIFIER_TYPE_LABELS: Record<IdentifierType, string> = {
   illegible:      'Ilegível',
 }
 
-/** Quem tomou a decisão: o cliente ou o job de auto-decisão de 72h. */
+/**
+ * Quem tomou a decisão: o cliente, o job de auto-decisão de 72h ou o operador
+ * da Logvale (fluxo Forever, migration 029).
+ */
 export const DECIDED_BY_LABELS: Record<DecisionSource, string> = {
-  client: 'Cliente',
-  auto:   'Automático',
+  client:   'Cliente',
+  auto:     'Automático',
+  operator: 'Operador (Logvale)',
+}
+
+/** Quem decidiu, nas telas da equipe: o cliente, o job de 72h ou o operador (fluxo Forever). */
+export function deciderLabel(row: {
+  decidedByType: DecisionSource | null
+  clientName:    string | null
+  operatorName:  string | null
+}): string {
+  if (row.decidedByType === 'auto')     return 'Auto'
+  if (row.decidedByType === 'operator') return `Operador: ${row.operatorName ?? '—'}`
+  return row.clientName ?? '—'
 }
 
 /**

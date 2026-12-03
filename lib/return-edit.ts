@@ -49,7 +49,8 @@ export interface ReturnEditCurrent {
 export type ReturnEditPatch = ReturnEditCurrent
 
 export interface ReturnEditChange {
-  field: 'rv' | 'identifier' | 'depositor' | 'items' | 'final_customer'
+  /** `invoice_attempts`: "Tentar de novo" da NF de devolução no fluxo Forever. */
+  field: 'rv' | 'identifier' | 'depositor' | 'items' | 'final_customer' | 'invoice_attempts'
   label: string
   from:  string
   to:    string

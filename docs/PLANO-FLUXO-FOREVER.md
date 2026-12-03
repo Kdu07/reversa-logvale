@@ -201,22 +201,52 @@ cron de 10 min). O XML chega numa run seguinte, conforme o ERP processar.
   integração desligada. Passou em duas execuções seguidas;
 - 603 testes unitários, `tsc` e `lint` ok.
 
-### Fase C — Operador
-- [ ] Sidebar: item **Forever** em "Operação", depois de "Tratativas". Só aparece com `settings.active`.
-- [ ] Página `app/(operator)/operador/forever/`:
-  - aviso no topo quando a integração está parada: última run com `stopped`, ou nenhuma run há mais de 30 min;
-  - contadores clicáveis por `flow_stage`, no padrão `StatCard` da Visão geral, com destaque para `nf_pronta` e `falha`;
-  - tabela paginada: RV, Nº NF Origem (`InvoiceNumberCell`), recebida em, estágio, motivo, tentativas; filtros de estágio e RV com leitura do scanner;
-  - por estágio: em `carencia`, a contagem para a emissão e o botão **Editar** (`EditReturnDialog`); em `nf_pronta`, os **botões de decisão**; em `falha`, **Tentar de novo** / **Anexar XML** / decisão; em `sem_automacao`, **Informar chave** (via edição) / **Anexar XML** / decisão.
-- [ ] Modal de decisão: mover `DecisionModal` para `components/shared/`, com um modo de
-  operador que aplica as regras da seção 4. O upload do XML manual usa
-  `invoice-xmls/decisions/<id>/…`, que o operador já pode gravar (`001_storage`).
-- [ ] Ações em `app/(operator)/operador/forever/actions.ts`:
-  - `decideForeverReturnAction`: revalida no servidor o papel, se a devolução é do fluxo Forever, o estágio e a regra de XML. Grava `decided_by = operador`, `decided_by_type = 'operator'`, e `return_invoice_key` quando o XML for manual. Nunca sobrescreve um XML que já existe.
-  - `retryForeverInvoiceAction`: só no estágio `falha`; zera `fetch_attempts` e `last_error`. É seguro porque, se a NF já foi pedida, a trava continua e o worker só volta a consultar. Registra em `return_edits` ("Tentativas da NF: 18 → 0").
-- [ ] Tratativas, Minhas Devoluções e detalhes: em decisão de operador, mostrar
-  "Operador: \<nome\>" (o nome vem do admin client, como no `ReturnEditHistory`).
-  Atualizar os tipos `'client' | 'auto'` para incluir `'operator'`.
+### Fase C — Operador ✅
+- [x] Sidebar: item **Forever** em "Operação", depois de "Tratativas", só com
+  `millenium_settings.active` (`readForeverSettings` no layout; erro ou tabela ausente → some).
+- [x] Página `app/(operator)/operador/forever/`:
+  - aviso no topo quando a integração está parada (`millenium_health()` → `healthAlert`): nunca
+    rodou, sem execução há mais de 30 min, ou última execução interrompida, com o motivo;
+  - 6 contadores clicáveis (`StatCard`): NF pronta, Falha, Sem NF automática, Em carência,
+    Buscando NF, Decididas (aguardando tratativa). Concluídas ficam só no filtro;
+  - tabela paginada (RV, Nº NF Origem, recebida em, estágio + detalhe, ações), filtro de estágio
+    (padrão "Aguardando decisão": as mais antigas primeiro) e busca por RV com o scanner.
+    Atualiza sozinha a cada 60 s, menos com um modal aberto;
+  - detalhe do estágio (`operatorStageDetail`): "emissão em N min" na carência, "tentativa n/18 ·
+    motivo" na busca, o motivo na falha e o porquê em "Sem NF automática";
+  - ações: botões de decisão onde a regra libera; **Tentar de novo** em falha (também em
+    decidida sem NF, D7); **Editar** / **Informar chave** (`EditReturnDialog`) enquanto aguarda e
+    a emissão não foi pedida; download da NF de devolução quando existe.
+- [x] **Mudança:** modal próprio do operador (`forever-decision-modal.tsx`) em vez de mover o
+  `DecisionModal` do cliente, que fica intocado (Reenvio, PDFs). Mesmos visual e contagem de 2 s.
+  O upload do XML manual usa `invoice-xmls/decisions/<id>/…`.
+- [x] **Mudança:** os botões são os mesmos do cliente: **Estoque, Tratativa e Retirada**.
+  Reembalagem não aparece (o cliente também não tem esse botão) e o servidor recusa.
+  Tratativa aceita XML **opcional** em falha / sem chave / fora do piloto (a seção 4 dizia só
+  "sem XML"). Não há "Anexar XML" separado: o anexo vai junto com a decisão.
+- [x] Regras puras em `lib/forever-flow.ts` (`foreverXmlRule`, `canDecideForever`, rótulos do
+  operador e do cliente, `healthAlert`), usadas pelo modal e revalidadas no servidor.
+- [x] Ações em `app/(operator)/operador/forever/actions.ts`:
+  - `getForeverReturnsAction`: lista + contagem por estágio + saúde, tudo pela view `returns_forever`;
+  - `decideForeverReturnAction`: revalida papel, fluxo Forever, ainda aguardando, estágio e
+    regra do XML. Grava `decided_by_type = 'operator'` e a chave do XML manual. Update
+    condicional: com anexo, só se ainda não há NF; com "NF pronta", só se a NF ainda existe.
+    Nenhuma linha → "a devolução mudou enquanto você decidia";
+  - `retryForeverInvoiceAction`: só com `nf_stage = 'falha'`; zera tentativas e motivo
+    (condicional ao número lido) e grava em `return_edits` ("Tentativas da NF: 18 → 0",
+    campo novo `invoice_attempts`).
+- [x] Quem decidiu: `DecisionSource` ganhou `'operator'` e `DECIDED_BY_LABELS.operator =
+  'Operador (Logvale)'` (adiantado da Fase D). Tratativas (coluna "Decidido por" + detalhes),
+  Minhas Devoluções e `/admin/devolucoes` mostram o selo "Operador" e "Operador: \<nome\>".
+  Nas Tratativas o nome de quem decidiu que o RLS esconde do operador vem do service role, o que
+  também corrige o nome do **cliente**, que aparecia "—" para o operador.
+- [ ] (pendente) A Visão geral do operador ainda conta as devoluções Forever em "Aguardando
+  cliente" (e o link leva a uma lista que as inclui). Corrigir junto com os filtros da Fase F.
+
+**Validação** ✅: 643 testes (novos: `forever-flow.test.ts`, `forever-actions.test.ts` e casos
+em `get-trativas.test.ts`), harness SQL com 99 cenários (seção O: o caminho das actions do
+operador com o RLS real), `tsc`, `lint` e `build` ok. A tela não foi aberta no navegador: não há
+Supabase local com as migrations 028–030.
 
 ### Fase D — Cliente
 - [ ] `getClientReturnsAction`: trazer `flow_stage` (via `returns_forever`) e a flag `foreverFlow`.
@@ -224,11 +254,12 @@ cron de 10 min). O XML chega numa run seguinte, conforme o ERP processar.
   botões, com a mensagem "Decisão feita pela Logvale" e sem contagem de prazo. O download
   da NF de devolução aparece assim que existir.
 - [ ] `submitDecisionAction`: recusar devolução do fluxo Forever ("Esta devolução é decidida pela Logvale").
-- [ ] Desfazer o `milleniumAuto`, que tornava o anexo opcional no modal do cliente: com D1 e D2, nenhuma devolução do fluxo do cliente tem NF automática.
+- [x] (feito na Fase B) Desfazer o `milleniumAuto`, que tornava o anexo opcional no modal do cliente: com D1 e D2, nenhuma devolução do fluxo do cliente tem NF automática.
   - Fica o ajuste "nunca gravar `null` em `return_invoice_xml_url`", que é inofensivo.
   - `lib/env.ts` perde as variáveis `MILLENIUM_*`.
 - [ ] Notas Pendentes: continua aceitando chave de devolução Forever (D4). Nada muda na tela.
 - [ ] `DECIDED_BY_LABELS.operator = 'Operador (Logvale)'` no histórico e na exportação XLSX do cliente.
+  O rótulo já existe (Fase C) e a exportação usa `DECIDED_BY_LABELS`; falta o selo na tabela do histórico.
 
 ### Fase E — Edição (`lib/actions/edit-return.ts`, `lib/return-edit.ts`, `EditReturnDialog`)
 - [ ] Com `return_invoice_requested_at` preenchido: chave, depositante e estado dos itens

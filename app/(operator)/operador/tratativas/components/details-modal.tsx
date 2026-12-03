@@ -7,7 +7,7 @@ import { PhotoGallery } from '@/components/shared/photo-gallery'
 import { PhotoThumbs } from '@/components/shared/photo-thumbs'
 import { DownloadXmlButton } from '@/components/shared/download-xml-button'
 import { DECISION_META } from '@/lib/decisions'
-import { formatDate, identifierLabel, itemConditionLabel, xmlDownloadName, reshipLabelDownloadName, reshipDanfeDownloadName } from '@/lib/format'
+import { deciderLabel, formatDate, identifierLabel, itemConditionLabel, xmlDownloadName, reshipLabelDownloadName, reshipDanfeDownloadName } from '@/lib/format'
 import { processReturnAction } from '../actions'
 import type { TrativaRow } from '../actions'
 
@@ -50,9 +50,9 @@ export function DetailsModal({ row, onClose, onComplete }: DetailsModalProps) {
                 <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full border text-xs font-medium ${meta.badge}`}>
                   {meta.label}
                 </span>
-                {row.decidedByType === 'auto' && (
+                {(row.decidedByType === 'auto' || row.decidedByType === 'operator') && (
                   <span className="inline-flex items-center px-2 py-0.5 rounded-full border border-slate-300 bg-slate-100 text-slate-600 text-xs font-medium">
-                    Auto
+                    {row.decidedByType === 'auto' ? 'Auto' : 'Operador'}
                   </span>
                 )}
               </div>
@@ -70,8 +70,8 @@ export function DetailsModal({ row, onClose, onComplete }: DetailsModalProps) {
                   <p className="font-medium">{row.depositorName ?? '—'}</p>
                 </div>
                 <div>
-                  <p className="text-xs text-muted-foreground">Cliente</p>
-                  <p className="font-medium">{row.clientName ?? (row.decidedByType === 'auto' ? 'Auto' : '—')}</p>
+                  <p className="text-xs text-muted-foreground">Decidido por</p>
+                  <p className="font-medium">{deciderLabel(row)}</p>
                 </div>
                 <div className="col-span-2">
                   <p className="text-xs text-muted-foreground">Cliente final</p>

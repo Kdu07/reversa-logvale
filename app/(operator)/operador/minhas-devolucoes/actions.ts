@@ -7,14 +7,16 @@ import { isSuperUser } from '@/lib/auth/super'
 import { buildSignedUrlMap } from '@/lib/supabase/storage'
 import { dayBoundaryIso } from '@/lib/reports/period'
 import type { ItemConditionFilter } from '@/lib/operator-home'
-import type { ReturnStatus, ReturnDecision, IdentifierType } from '@/types'
+import type { ReturnStatus, ReturnDecision, IdentifierType, DecisionSource } from '@/types'
 
 export interface MyReturnRow {
   id:                   string
   rv:                   string
   status:               ReturnStatus
   decision:             ReturnDecision | null
-  decidedByType:        'client' | 'auto' | null
+  decidedByType:        DecisionSource | null
+  /** Operador que decidiu (fluxo Forever, `decidedByType = 'operator'`). */
+  deciderName:          string | null
   receivedAt:           string
   decidedAt:            string | null
   processedAt:          string | null
@@ -79,7 +81,7 @@ export async function getMyReturnsAction(
     let query = supabase
       .from('returns')
       .select(
-        `id, rv, status, decision, decided_by_type, received_at, decided_at, processed_at,
+        `id, rv, status, decision, decided_by_type, decided_by, received_at, decided_at, processed_at,
          received_by, identifier_type, access_key, postal_code, logistics_code, illegible_token, item_count, damaged_item_count, mismatched_item_count, mismatch_description,
          return_invoice_xml_url, reship_label_url, reship_danfe_url, final_customer_name,
          depositors!depositor_id(razao_social),
@@ -133,10 +135,16 @@ export async function getMyReturnsAction(
       buildSignedUrlMap(supabase, 'item-photos', itemPaths),
     ])
 
-    // Operador não lê o profile dos colegas (RLS) — nomes via service role.
+    // Operador não lê o profile dos colegas (RLS) — nomes via service role:
+    // quem recebeu (escopo `pending`) e o operador que decidiu (fluxo Forever).
     const operatorNames = new Map<string, string>()
-    if (pendingScope && data?.length) {
-      const ids = Array.from(new Set(data.map((r) => r.received_by as string)))
+    const nameIds = new Set<string>()
+    for (const r of data ?? []) {
+      if (pendingScope && r.received_by) nameIds.add(r.received_by as string)
+      if (r.decided_by_type === 'operator' && r.decided_by) nameIds.add(r.decided_by as string)
+    }
+    if (nameIds.size > 0) {
+      const ids = Array.from(nameIds)
       const { data: profiles } = await createAdminClient()
         .from('profiles')
         .select('id, full_name')
@@ -151,7 +159,8 @@ export async function getMyReturnsAction(
         rv:                   r.rv,
         status:               r.status as ReturnStatus,
         decision:             r.decision as ReturnDecision | null,
-        decidedByType:        r.decided_by_type as 'client' | 'auto' | null,
+        decidedByType:        r.decided_by_type as DecisionSource | null,
+        deciderName:          r.decided_by_type === 'operator' ? operatorNames.get(r.decided_by as string) ?? null : null,
         receivedAt:           r.received_at,
         decidedAt:            r.decided_at,
         processedAt:          r.processed_at,

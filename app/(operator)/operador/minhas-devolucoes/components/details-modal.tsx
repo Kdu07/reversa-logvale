@@ -57,6 +57,9 @@ export function DetailsModal({ row, onClose, onEdit }: Props) {
               {row.decidedByType === 'auto' && (
                 <Badge variant="secondary" className="text-[10px] px-1.5">Auto</Badge>
               )}
+              {row.decidedByType === 'operator' && (
+                <Badge variant="secondary" className="text-[10px] px-1.5">Operador</Badge>
+              )}
             </div>
           </DialogHeader>
 
@@ -75,6 +78,9 @@ export function DetailsModal({ row, onClose, onEdit }: Props) {
               <InfoField label="Estado" value={itemConditionLabel(row.itemCount, row.damagedItemCount, row.mismatchedItemCount) ?? '—'} />
               <InfoField label="Recebido em" value={formatDate(row.receivedAt)} />
               {row.decidedAt   && <InfoField label="Decisão em"    value={formatDate(row.decidedAt)} />}
+              {row.decidedByType === 'operator' && (
+                <InfoField label="Decidido por" value={`Operador: ${row.deciderName ?? '—'}`} />
+              )}
               {row.processedAt && <InfoField label="Processado em" value={formatDate(row.processedAt)} />}
               {row.mismatchDescription && (
                 <div className="col-span-2">
