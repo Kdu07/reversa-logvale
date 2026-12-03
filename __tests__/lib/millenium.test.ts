@@ -1,29 +1,38 @@
 import { describe, it, expect } from 'vitest'
 import {
-  MILLENIUM_ISSUE_GRACE_MINUTES,
-  MILLENIUM_MAX_ATTEMPTS,
+  GRACE_REASON,
   MILLENIUM_PATHS,
+  WAITING_XML_REASON,
   buildRelayRequest,
   classifyRelayResponse,
   extractInvoiceMeta,
   extractXmlCandidates,
   interpretConsulta,
   interpretIssuance,
-  isMilleniumCandidate,
   isMilleniumInvoicePath,
   milleniumInvoicePath,
   parseConsultaResponse,
-  parseMilleniumSince,
-  parseRvList,
   planNextStep,
-  type MilleniumCandidateInput,
+  shortReason,
 } from '@/supabase/functions/_shared/millenium'
 
 const ORIGIN_KEY = '35260807731253000180550010001234561000123456'
 const RETURN_KEY = '35260907731253000180550020000098761000098765'
 
-/** nfeProc de devolução (finNFe 4) autorizada, referenciando a NF original. */
-function nfeProc(opts: { key?: string; nnf?: string; finNFe?: string; cStat?: string | null; ref?: string } = {}) {
+/**
+ * nfeProc de devolução (finNFe 4) autorizada, referenciando a NF original —
+ * por padrão no cabeçalho (<NFref><refNFe>); com `itemRefs`, sem NFref e com a
+ * chave em cada item (<det><DFeReferenciado><chaveAcesso>), como o ERP Forever
+ * emite hoje (NT 2025.002).
+ */
+function nfeProc(opts: {
+  key?: string; nnf?: string; finNFe?: string; cStat?: string | null; ref?: string; itemRefs?: string[]
+} = {}) {
+  const nfref = opts.itemRefs ? '' : `<NFref><refNFe>${opts.ref ?? ORIGIN_KEY}</refNFe></NFref>`
+  const dets = (opts.itemRefs ?? []).map((k, i) =>
+    `<det nItem="${i + 1}"><prod><cProd>P${i + 1}</cProd></prod>` +
+    `<DFeReferenciado><chaveAcesso>${k}</chaveAcesso><nItem>${i + 1}</nItem></DFeReferenciado></det>`,
+  ).join('')
   const prot = opts.cStat === null
     ? ''
     : `<protNFe versao="4.00"><infProt><chNFe>${opts.key ?? RETURN_KEY}</chNFe><cStat>${opts.cStat ?? '100'}</cStat></infProt></protNFe>`
@@ -32,9 +41,10 @@ function nfeProc(opts: { key?: string; nnf?: string; finNFe?: string; cStat?: st
     '<nfeProc versao="4.00" xmlns="http://www.portalfiscal.inf.br/nfe">',
     `<NFe><infNFe Id="NFe${opts.key ?? RETURN_KEY}" versao="4.00">`,
     `<ide><nNF>${opts.nnf ?? '9876'}</nNF><dhEmi>2026-12-10T14:30:00-03:00</dhEmi>`,
-    `<finNFe>${opts.finNFe ?? '4'}</finNFe><NFref><refNFe>${opts.ref ?? ORIGIN_KEY}</refNFe></NFref></ide>`,
+    `<finNFe>${opts.finNFe ?? '4'}</finNFe>${nfref}</ide>`,
     '<emit><xNome>FOREVER LISS COSMETICOS</xNome></emit>',
     '<dest><xNome>CLIENTE DE BEZERROS - PE</xNome></dest>',
+    dets,
     '</infNFe></NFe>',
     prot,
     '</nfeProc>',
@@ -95,6 +105,22 @@ describe('extractInvoiceMeta', () => {
     })
   })
 
+  it('lê a referência por item (DFeReferenciado), sem repetir a chave de cada item', () => {
+    const xml = nfeProc({ itemRefs: [ORIGIN_KEY, ORIGIN_KEY, ORIGIN_KEY, ORIGIN_KEY] })
+    expect(xml).not.toContain('<NFref>')
+    expect(extractInvoiceMeta(xml).referencedKeys).toEqual([ORIGIN_KEY])
+  })
+
+  it('junta as duas formas de referência', () => {
+    const xml = nfeProc({ itemRefs: [RETURN_KEY] }).replace('</finNFe>', `</finNFe><NFref><refNFe>${ORIGIN_KEY}</refNFe></NFref>`)
+    expect(extractInvoiceMeta(xml).referencedKeys).toEqual([ORIGIN_KEY, RETURN_KEY])
+  })
+
+  it('chaveAcesso fora de DFeReferenciado não conta como referência', () => {
+    const xml = nfeProc({ itemRefs: [] }).replace('</infNFe>', `<outro><chaveAcesso>${ORIGIN_KEY}</chaveAcesso></outro></infNFe>`)
+    expect(extractInvoiceMeta(xml).referencedKeys).toEqual([])
+  })
+
   it('retorna vazios quando as tags não existem', () => {
     expect(extractInvoiceMeta('<NFe></NFe>')).toEqual({
       nnf: null, emittedAt: null, invoiceKey: null, finNFe: null, cStat: null, referencedKeys: [],
@@ -106,6 +132,16 @@ describe('parseConsultaResponse', () => {
   it('found: devolução autorizada que referencia a chave', () => {
     const r = parseConsultaResponse({ value: [{ xml: XML }] }, ORIGIN_KEY)
     expect(r).toMatchObject({ kind: 'found', xml: XML, meta: { invoiceKey: RETURN_KEY } })
+  })
+
+  it('found: NF que referencia a chave só nos itens (formato real do ERP Forever)', () => {
+    const xml = nfeProc({ itemRefs: [ORIGIN_KEY, ORIGIN_KEY] })
+    expect(parseConsultaResponse({ 'odata.count': 1, value: [{ xml }] }, ORIGIN_KEY)).toMatchObject({ kind: 'found', xml })
+  })
+
+  it('invalid: itens que referenciam outra NF', () => {
+    const xml = nfeProc({ itemRefs: ['1'.repeat(44)] })
+    expect(parseConsultaResponse({ value: [{ xml }] }, ORIGIN_KEY).kind).toBe('invalid')
   })
 
   it('absent: o ERP respondeu sem NF', () => {
@@ -146,72 +182,6 @@ describe('parseConsultaResponse', () => {
   it('invalid: duas NF-e coladas num bloco só (fallback de texto)', () => {
     const r = parseConsultaResponse(`${XML}${nfeProc({ nnf: '1' })}`, ORIGIN_KEY)
     expect(r).toEqual({ kind: 'invalid', reason: 'resposta com mais de uma NF-e no mesmo bloco' })
-  })
-})
-
-describe('parseMilleniumSince', () => {
-  it('data pura vale a partir de 00:00 de São Paulo', () => {
-    expect(parseMilleniumSince('2026-12-15')).toBe('2026-12-15T03:00:00.000Z')
-  })
-
-  it('aceita instante ISO completo', () => {
-    expect(parseMilleniumSince('2026-12-15T10:00:00Z')).toBe('2026-12-15T10:00:00.000Z')
-  })
-
-  it('vazia ou inválida desliga a integração', () => {
-    expect(parseMilleniumSince('')).toBeNull()
-    expect(parseMilleniumSince(undefined)).toBeNull()
-    expect(parseMilleniumSince('15/12/2026')).toBeNull()
-    expect(parseMilleniumSince('2026-13-45')).toBeNull()
-  })
-})
-
-describe('isMilleniumCandidate', () => {
-  const cfg = { depositorCnpj: '11222333000181', sinceIso: '2026-12-15T03:00:00.000Z' }
-  const base: MilleniumCandidateInput = {
-    depositorCnpj:       '11.222.333/0001-81',
-    depositorActive:     true,
-    accessKey:           ORIGIN_KEY,
-    receivedAt:          '2026-12-16T12:00:00.000Z',
-    itemCount:           2,
-    mismatchedItemCount: null,
-    fetchAttempts:       0,
-  }
-
-  it('devolução da Forever com chave, recebida após o corte', () => {
-    expect(isMilleniumCandidate(base, cfg)).toBe(true)
-  })
-
-  it.each([
-    ['outro depositante',            { depositorCnpj: '99888777000166' }],
-    ['depositante inativo',          { depositorActive: false }],
-    ['sem chave de acesso',          { accessKey: null }],
-    ['recebida antes do corte',      { receivedAt: '2026-12-15T02:59:59.000Z' }],
-    ['Caixa vazia',                  { itemCount: 0 }],
-    ['Produto não corresponde',      { mismatchedItemCount: 1 }],
-    ['tentativas esgotadas',         { fetchAttempts: MILLENIUM_MAX_ATTEMPTS }],
-  ])('fora da fila: %s', (_label, patch) => {
-    expect(isMilleniumCandidate({ ...base, ...patch }, cfg)).toBe(false)
-  })
-
-  it('piloto: com lista de RVs, só elas entram (sem diferenciar maiúsculas)', () => {
-    const pilot = { ...cfg, onlyRvs: ['RV100'] }
-    expect(isMilleniumCandidate({ ...base, rv: 'rv100' }, pilot)).toBe(true)
-    expect(isMilleniumCandidate({ ...base, rv: 'RV101' }, pilot)).toBe(false)
-    expect(isMilleniumCandidate({ ...base, rv: 'RV101' }, { ...cfg, onlyRvs: [] })).toBe(true)
-  })
-
-  it('integração sem configuração não aceita ninguém', () => {
-    expect(isMilleniumCandidate(base, { depositorCnpj: '', sinceIso: cfg.sinceIso })).toBe(false)
-    expect(isMilleniumCandidate(base, { depositorCnpj: cfg.depositorCnpj, sinceIso: '' })).toBe(false)
-  })
-})
-
-describe('parseRvList', () => {
-  it('normaliza a lista do piloto', () => {
-    expect(parseRvList(' rv1, RV2 ,,rv3 ')).toEqual(['RV1', 'RV2', 'RV3'])
-    expect(parseRvList('')).toEqual([])
-    expect(parseRvList(undefined)).toEqual([])
   })
 })
 
@@ -272,27 +242,38 @@ describe('interpretConsulta', () => {
 })
 
 describe('planNextStep', () => {
-  const receivedAt = '2026-12-16T12:00:00.000Z'
-  const afterGrace = new Date(Date.parse(receivedAt) + (MILLENIUM_ISSUE_GRACE_MINUTES + 1) * 60_000)
-  const inGrace = new Date(Date.parse(receivedAt) + (MILLENIUM_ISSUE_GRACE_MINUTES - 1) * 60_000)
-  const plan = (verdict: Parameters<typeof planNextStep>[0]['verdict'], requestedAt: string | null, now = afterGrace) =>
-    planNextStep({ verdict, requestedAt, receivedAt, now })
+  // emissionAt vem da view returns_millenium (carência configurada no banco)
+  const emissionAt = '2026-12-16T12:10:00.000Z'
+  const afterGrace = new Date(Date.parse(emissionAt) + 60_000)
+  const inGrace = new Date(Date.parse(emissionAt) - 60_000)
+  const plan = (
+    verdict: Parameters<typeof planNextStep>[0]['verdict'],
+    requestedAt: string | null,
+    now = afterGrace,
+    at = emissionAt,
+  ) => planNextStep({ verdict, requestedAt, emissionAt: at, now })
 
-  it('XML encontrado → grava', () => {
+  it('XML encontrado → grava, mesmo dentro da carência (no ERP da Forever a NF já existe)', () => {
     const found = parseConsultaResponse(XML, ORIGIN_KEY)
     expect(plan(found, null).type).toBe('persist')
+    expect(plan(found, null, inGrace).type).toBe('persist')
   })
 
-  it('ERP confirmou que não há NF, nunca travada, fora da carência → emite', () => {
+  it('ERP confirmou que não há NF, nunca travada, carência vencida → emite', () => {
     expect(plan({ kind: 'absent' }, null)).toEqual({ type: 'request' })
+    expect(plan({ kind: 'absent' }, null, new Date(emissionAt))).toEqual({ type: 'request' })
   })
 
   it('dentro da carência → segura, sem emitir nem contar tentativa', () => {
-    expect(plan({ kind: 'absent' }, null, inGrace).type).toBe('hold')
+    expect(plan({ kind: 'absent' }, null, inGrace)).toEqual({ type: 'hold', reason: GRACE_REASON })
+  })
+
+  it('fim da carência ilegível → segura (nunca libera a emissão)', () => {
+    expect(plan({ kind: 'absent' }, null, afterGrace, 'não é data').type).toBe('hold')
   })
 
   it('já travada → só espera o XML (nunca emite de novo)', () => {
-    expect(plan({ kind: 'absent' }, '2026-12-16T12:40:00.000Z').type).toBe('wait')
+    expect(plan({ kind: 'absent' }, '2026-12-16T12:40:00.000Z')).toEqual({ type: 'wait', reason: WAITING_XML_REASON })
   })
 
   it('consulta com erro do ERP → espera, sem emitir', () => {
@@ -301,6 +282,18 @@ describe('planNextStep', () => {
 
   it('NF inválida no ERP → espera, sem emitir por cima', () => {
     expect(plan({ kind: 'invalid', reason: 'cStat=204' }, null).type).toBe('wait')
+  })
+})
+
+describe('shortReason', () => {
+  it('uma linha só, sem espaços sobrando', () => {
+    expect(shortReason('  o ERP\n respondeu   500  ')).toBe('o ERP respondeu 500')
+  })
+
+  it('corta no teto, com reticências', () => {
+    const r = shortReason('x'.repeat(250))
+    expect(r).toHaveLength(200)
+    expect(r.endsWith('…')).toBe(true)
   })
 })
 

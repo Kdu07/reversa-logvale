@@ -60,15 +60,15 @@ supabase secrets set \
 
 > As variáveis `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` são injetadas automaticamente pelo runtime Supabase.
 
-A `millenium-return-invoice` tem secrets próprios (relay de IP fixo + credencial do ERP — ver `docs/MILLENIUM.md`). **Sem eles a function loga `disabled` e não faz nada** — pode ser deployada antes do go-live sem risco. `MILLENIUM_SINCE` vai também na Vercel, com o mesmo valor (o app usa para saber quais devoluções o worker atende):
+A `millenium-return-invoice` lê a configuração da tabela **`millenium_settings`** (ligada, depositante, data de virada, carência, teto de tentativas, piloto — ver `docs/MILLENIUM.md`) e tem só os secrets do relay de IP fixo e da credencial do ERP. **Com `millenium_settings.active = false` (o padrão) a function responde `{"disabled":true}` e não faz nada** — pode ser deployada antes do go-live sem risco. Com `MILLENIUM_DRY_RUN=1` ela roda em ensaio (só GET no ERP, nada gravado nas devoluções) mesmo desligada, desde que depositante e virada estejam preenchidos. Cada execução grava uma linha em `millenium_runs` (o app avisa "integração parada" a partir delas).
 
 ```bash
 supabase secrets set \
   MILLENIUM_RELAY_URL=https://relay.<dominio> \
   MILLENIUM_RELAY_TOKEN=<token gerado pelo setup.sh no Lightsail> \
-  MILLENIUM_BASIC_AUTH=<base64 de usuario:senha do ERP> \
-  MILLENIUM_DEPOSITOR_CNPJ=<CNPJ da Forever Liss, 14 dígitos> \
-  MILLENIUM_SINCE=<data de corte, ex.: 2026-12-15 (00:00 de São Paulo)>
+  MILLENIUM_BASIC_AUTH=<base64 de usuario:senha do ERP>
+# opcional, só no ensaio:
+supabase secrets set MILLENIUM_DRY_RUN=1
 ```
 
 ---
@@ -161,7 +161,7 @@ curl -X POST \
   -H "Authorization: Bearer <SERVICE_ROLE_KEY>" \
   -H "Content-Type: application/json"
 
-# millenium-return-invoice (responde {"disabled":true} enquanto os secrets não existirem)
+# millenium-return-invoice (responde {"disabled":true} enquanto millenium_settings.active = false, fora do ensaio)
 curl -X POST \
   https://<PROJECT_REF>.supabase.co/functions/v1/millenium-return-invoice \
   -H "Authorization: Bearer <SERVICE_ROLE_KEY>" \

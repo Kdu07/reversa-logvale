@@ -85,6 +85,8 @@ describe('submitDecisionAction', () => {
     })
 
     expect(result).toEqual({ ok: true })
+    // Sem anexo a coluna não é tocada (nunca grava null por cima de um XML já salvo)
+    expect(mockUpdate.mock.calls[0][0]).not.toHaveProperty('return_invoice_xml_url')
   })
 
   it('retorna erro quando XML é obrigatório e está ausente', async () => {

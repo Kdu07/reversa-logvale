@@ -220,4 +220,51 @@ select pg_temp.eq('H6 run que morreu = failing', millenium_health() ->> 'status'
 insert into millenium_runs (started_at) values (now() - interval '1 min');
 select pg_temp.eq('H7 run em andamento = ok', millenium_health() ->> 'status', 'ok');
 
+-- ─── C. Trava da emissão (millenium_claim_issue) ─────────────────────────
+select pg_temp.eq('C1 carência: não trava', millenium_claim_issue((select id from returns where rv = 'RV-GRACE'), pg_temp.k(2)), false);
+select pg_temp.eq('C2 chave diferente da consultada: não trava', millenium_claim_issue((select id from returns where rv = 'RV-SEARCH'), pg_temp.k(99)), false);
+select pg_temp.eq('C3 buscando: trava', millenium_claim_issue((select id from returns where rv = 'RV-SEARCH'), pg_temp.k(3)), true);
+select pg_temp.eq('C4 grava a chave da trava', (select return_invoice_requested_key from returns where rv = 'RV-SEARCH'), pg_temp.k(3));
+select pg_temp.eq('C5 segunda trava: não', millenium_claim_issue((select id from returns where rv = 'RV-SEARCH'), pg_temp.k(3)), false);
+select pg_temp.eq('C6 caixa vazia: não trava', millenium_claim_issue((select id from returns where rv = 'RV-EMPTY'), pg_temp.k(6)), false);
+select pg_temp.eq('C7 com NF: não trava', millenium_claim_issue((select id from returns where rv = 'RV-OK'), pg_temp.k(8)), false);
+select pg_temp.eq('C7b decidida sem NF: trava (D7)', millenium_claim_issue((select id from returns where rv = 'RV-DEC'), pg_temp.k(10)), true);
+select pg_temp.mk('RV-DUP', 'F', '1 hour', 3);
+do $$ begin
+  perform millenium_claim_issue((select id from returns where rv = 'RV-DUP'), lpad('3', 44, '0'));
+  raise exception 'FALHOU C8: segunda devolução com a mesma chave travou';
+exception when unique_violation then raise warning 'ok  C8 mesma chave em outra devolução: 23505';
+end $$;
+update millenium_settings set active = false;
+select pg_temp.eq('C9 desligada: não trava', millenium_claim_issue((select id from returns where rv = 'RV-ANCIENT'), pg_temp.k(9)), false);
+update millenium_settings set active = true;
+select pg_temp.eq('C10 religada: trava',
+  millenium_claim_issue((select id from returns where rv = 'RV-ANCIENT'), pg_temp.k(9)), true);
+select pg_temp.eq('C11 só o worker executa', has_function_privilege('authenticated', 'millenium_claim_issue(uuid, text)', 'execute'), false);
+
+-- ─── K. Chave trocada antes da emissão ───────────────────────────────────
+select pg_temp.mk('RV-KFAIL', 'F', '6 hours', 40);
+update returns set return_invoice_fetch_attempts = 18, return_invoice_last_error = 'x' where rv = 'RV-KFAIL';
+select pg_temp.eq('K1 em falha', (select flow_stage from returns_forever where rv = 'RV-KFAIL'), 'falha');
+update returns set access_key = pg_temp.k(41) where rv = 'RV-KFAIL';
+select pg_temp.eq('K2 chave corrigida: tentativas zeradas e nova carência',
+  (select flow_stage || '/' || return_invoice_fetch_attempts || '/' || coalesce(return_invoice_last_error, '-')
+     from returns_forever where rv = 'RV-KFAIL'), 'carencia/0/-');
+select pg_temp.mk('RV-KAUTO', 'F', '1 hour', 42);
+update returns set return_invoice_xml_url = 'millenium/kauto.xml', return_invoice_key = pg_temp.k(142) where rv = 'RV-KAUTO';
+update returns set access_key = pg_temp.k(43) where rv = 'RV-KAUTO';
+select pg_temp.eq('K3 NF automática da chave antiga sai',
+  (select (return_invoice_xml_url is null and return_invoice_key is null and return_invoice_saved_at is null)::text || '/' || flow_stage
+     from returns_forever where rv = 'RV-KAUTO'), 'true/carencia');
+select pg_temp.mk('RV-KMAN', 'F', '1 hour', 44);
+update returns set return_invoice_xml_url = 'decisions/kman.xml' where rv = 'RV-KMAN';
+update returns set access_key = pg_temp.k(45) where rv = 'RV-KMAN';
+select pg_temp.eq('K4 XML anexado à mão fica', (select return_invoice_xml_url from returns where rv = 'RV-KMAN'), 'decisions/kman.xml');
+select pg_temp.mk('RV-KREQ', 'F', '1 hour', 46);
+update returns set return_invoice_requested_at = now(), return_invoice_requested_key = pg_temp.k(46),
+  return_invoice_xml_url = 'millenium/kreq.xml', return_invoice_fetch_attempts = 3 where rv = 'RV-KREQ';
+update returns set access_key = pg_temp.k(47) where rv = 'RV-KREQ';
+select pg_temp.eq('K5 emissão já pedida: nada muda',
+  (select return_invoice_xml_url || '/' || return_invoice_fetch_attempts from returns where rv = 'RV-KREQ'), 'millenium/kreq.xml/3');
+
 select 'TODOS OS CENÁRIOS PASSARAM' as resultado;

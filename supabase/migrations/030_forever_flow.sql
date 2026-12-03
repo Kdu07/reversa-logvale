@@ -21,6 +21,8 @@
 -- 5. get_admin_dashboard — devoluções do fluxo Forever saem dos baldes de
 --    prazo (vão para `foreverFlow`) + `decidedByOperator`.
 -- 6. get_forever_dashboard — o bloco Forever do /admin.
+-- 7. millenium_claim_issue — a trava da emissão, conferida contra a mesma
+--    regra da view no instante do update (só o worker chama).
 --
 -- Estágios (o estágio não é gravado: deriva das colunas, nunca dessincroniza):
 --   nf_stage   — situação da NF de devolução, na ordem:
@@ -685,3 +687,49 @@ grant execute on function public.get_forever_dashboard(timestamptz, timestamptz)
 
 comment on function public.get_forever_dashboard(timestamptz, timestamptz) is
   'Bloco Forever do /admin: configuração, saúde da integração, estágios agora e recebidas no período. Só gerente ativo.';
+
+-- ─── 7. Trava da emissão (worker) ────────────────────────────────────────
+-- O POST DEVOLUCAOINTEGRAL emite a NF na Sefaz: antes dele o worker trava a
+-- devolução AQUI, num update só, que confere no próprio instante que:
+--   * a emissão ainda não foi pedida (duas execuções nunca passam juntas: a
+--     segunda espera o lock da linha e vê requested_at preenchido);
+--   * a chave é a mesma que o worker consultou no ERP (o operador pode tê-la
+--     corrigido durante a run);
+--   * pela view, a devolução está no fluxo ativo e em `buscando` — elegível,
+--     sem NF, abaixo do teto de tentativas e com a carência vencida (que
+--     recomeça se chave/depositante/estado mudaram durante a run).
+-- O índice único em return_invoice_requested_key ainda barra uma segunda
+-- devolução com a mesma chave (erro 23505, tratado pelo worker).
+-- true = travada, pode emitir; false = não emitir (nada mudou).
+
+create or replace function public.millenium_claim_issue(p_return_id uuid, p_access_key text)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_id uuid;
+begin
+  update returns r
+  set return_invoice_requested_at  = now(),
+      return_invoice_requested_key = r.access_key
+  where r.id = p_return_id
+    and r.return_invoice_requested_at is null
+    and r.access_key = p_access_key
+    and exists (
+      select 1 from returns_millenium m
+      where m.id = r.id
+        and m.in_flow
+        and m.nf_stage = 'buscando'
+    )
+  returning r.id into v_id;
+  return v_id is not null;
+end;
+$$;
+
+revoke all on function public.millenium_claim_issue(uuid, text) from public, anon, authenticated;
+grant execute on function public.millenium_claim_issue(uuid, text) to service_role;
+
+comment on function public.millenium_claim_issue(uuid, text) is
+  'Millenium: trava a emissão da NF de devolução (no máximo uma) se a devolução ainda deve ser emitida agora. Só o worker.';

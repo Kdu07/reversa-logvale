@@ -148,27 +148,58 @@ ver o README). Aplica **todas** as migrations 000→030 num banco novo e roda 77
 
 Todos passam, e 028–030 podem ser reaplicadas sem erro.
 
-### Fase B — Worker (`supabase/functions/millenium-return-invoice/`)
-- [ ] Ler a configuração de `millenium_settings`, não mais dos secrets.
+### Fase B — Worker (`supabase/functions/millenium-return-invoice/`) ✅
+- [x] Configuração lida de `millenium_settings`, não mais dos secrets.
   - Os secrets ficam só para o relay (`MILLENIUM_RELAY_URL`, `MILLENIUM_RELAY_TOKEN`, `MILLENIUM_BASIC_AUTH`) e para o `MILLENIUM_DRY_RUN`.
-  - Com `active = false` a function não faz nada; o ensaio (`DRY_RUN`) roda mesmo assim, desde que `since` esteja preenchido.
-- [ ] Fila = `returns_forever` com `nf_stage in ('carencia','buscando')`, **sem filtro de
-  status**, para que uma decidida que ganhou chave depois também receba a NF (D7).
-  Ordem: menos tentativas primeiro, depois as mais antigas. Isso substitui o filtro
-  duplicado em TS: `isMilleniumCandidate` sai, e a regra fica só no SQL.
-- [ ] `planNextStep` recebe `graceFrom`, `graceMinutes` e `maxAttempts`, que vêm da configuração.
-  `MILLENIUM_ISSUE_GRACE_MINUTES` passa a ser só o valor padrão: **10**.
-- [ ] Cada consulta grava `last_checked_at` e, quando há problema, `last_error` (motivo
-  curto). Quando o XML é gravado, `last_error` volta a `null`.
-- [ ] Cada run grava uma linha em `millenium_runs`, inclusive as interrompidas, com o motivo em `stopped`.
-- [ ] Mantidos sem mudança:
+  - Sem depositante ou virada → `{"disabled":true}`. Com `active = false` também, **sem gravar run**;
+    o ensaio (`DRY_RUN`) roda mesmo assim, lendo a fila pela view base `returns_millenium`.
+- [x] Fila = `returns_millenium` com `nf_stage in ('carencia','buscando')`, **sem filtro de
+  status** (D7), ordenada por menos tentativas e depois pelas mais antigas, até 200 por run.
+  A regra de elegibilidade fica só no SQL: `isMilleniumCandidate`, `parseMilleniumSince`,
+  `parseRvList`, `MILLENIUM_MAX_ATTEMPTS` e `MILLENIUM_ISSUE_GRACE_MINUTES` saíram do TS.
+- [x] `planNextStep({ verdict, requestedAt, emissionAt, now })`: o `emission_at` vem pronto da
+  view (início da carência + `grace_minutes`). **Mudança em relação ao plano:** o worker
+  consulta o ERP (GET) **já durante a carência** e, se o XML existir, grava na hora. O teste no
+  ERP real (03/12) mostrou que a NF de devolução costuma existir antes de a caixa chegar, então
+  a emissão vira a exceção. Na carência sem XML, só registra a consulta (`carência antes da emissão`).
+- [x] **Trava da emissão no banco** (`millenium_claim_issue`, seção 7 da `030`, só `service_role`):
+  um update condicional que, no instante da gravação, confere de novo que a emissão não foi
+  pedida, que a chave é a mesma que o worker leu e que a devolução continua em `buscando` na
+  view (carência vencida, estado e piloto). Chave corrigida, estado trocado ou piloto mudado
+  entre a leitura e o POST → não emite. `23505` no índice único = outra devolução com a mesma
+  chave já pediu.
+- [x] **Chave trocada antes da emissão** (trigger da `028`): zera tentativas e motivo e tira a NF
+  **automática** achada pela chave antiga (`millenium/…`), que volta para a fila. XML anexado à
+  mão fica.
+- [x] Cada consulta grava `last_checked_at` e, quando há problema, `last_error` (motivo curto,
+  `shortReason`, nunca trecho da resposta do ERP). Gravou o XML → `last_error = null`.
+  Em espera depois do POST, o motivo do ERP (ex.: "o ERP respondeu 500 ao pedido de emissão")
+  não é apagado pelo "aguardando o XML".
+- [x] Cada run grava uma linha em `millenium_runs`: `http_status` (200 ok, 503 interrompida por
+  relay/ERP/tempo, 500 erro interno ou secrets faltando), `stopped`, `stats` e `dry_run`.
+  Runs com mais de 7 dias são apagadas no início de cada run.
+- [x] Mantidos:
   - trava antes do POST e índice único por chave;
-  - interpretação do `X-Relay-Error`;
-  - validação do XML (finNFe 4, cStat 100/150, refNFe);
+  - interpretação do `X-Relay-Error` (`not_delivered` solta a trava; `unknown` mantém e só espera o XML);
+  - validação do XML (finNFe 4, cStat 100/150, chave de origem referenciada);
   - gravação condicional do XML (se alguém anexou um XML manual, o manual vence).
+- [x] Trazido da Fase D: `milleniumAuto` desfeito no cliente, `MILLENIUM_*` fora de `lib/env.ts`
+  e do `.env.example`; `submit-decision-millenium.test.ts` removido. Fica o ajuste "nunca gravar
+  `null` em `return_invoice_xml_url`", com teste.
 
 O tempo até a emissão fica entre 10 e 20 min depois de a chave entrar (carência + intervalo do
 cron de 10 min). O XML chega numa run seguinte, conforme o ERP processar.
+
+**Validação** ✅:
+- harness SQL com 94 cenários (os da Fase A + trava da emissão + troca de chave);
+- teste ponta a ponta do worker (`supabase/harness/worker/`, ver o README): o `index.ts` real
+  rodando em Node com um shim do Deno, contra PostgREST + Postgres com todas as migrations, o
+  **relay real** e um ERP falso. Cenários: NF já existente, emissão e XML na run seguinte,
+  carência, caixa vazia / não corresponde / sem chave / fora do piloto, mesma chave em duas
+  devoluções, duas runs ao mesmo tempo (uma emissão só), POST que chega sem resposta (não
+  repete), ERP fora do ar (não consome tentativa), XML inválido, teto de tentativas, ensaio e
+  integração desligada. Passou em duas execuções seguidas;
+- 603 testes unitários, `tsc` e `lint` ok.
 
 ### Fase C — Operador
 - [ ] Sidebar: item **Forever** em "Operação", depois de "Tratativas". Só aparece com `settings.active`.

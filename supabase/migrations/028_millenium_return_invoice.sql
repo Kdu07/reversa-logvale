@@ -76,6 +76,8 @@ create index if not exists idx_returns_millenium_pending
 --     emissão não foi pedida. Assim, uma devolução que ENTRA na fila (chave
 --     informada depois, depositante trocado para Forever, Caixa vazia
 --     corrigida para Bom) ganha a carência inteira para conferência;
+--   * chave trocada antes da emissão zera tentativas/motivo e tira a NF
+--     automática achada pela chave antiga;
 --   * return_invoice_saved_at acompanha return_invoice_xml_url.
 create or replace function returns_millenium_tracking()
 returns trigger
@@ -97,6 +99,21 @@ begin
     or new.mismatched_item_count is distinct from old.mismatched_item_count
   ) then
     new.return_invoice_grace_from := now();
+  end if;
+
+  -- Chave nova (corrigida ou informada depois) com a emissão ainda não
+  -- pedida: o que foi apurado com a chave antiga deixa de valer — as
+  -- tentativas recomeçam e uma NF AUTOMÁTICA achada pela chave antiga (o
+  -- worker consulta já na carência) sai da devolução, que volta para a fila.
+  -- XML anexado à mão fica.
+  if new.access_key is distinct from old.access_key and new.return_invoice_requested_at is null then
+    new.return_invoice_fetch_attempts := 0;
+    new.return_invoice_last_error     := null;
+    if old.return_invoice_xml_url like 'millenium/%'
+       and new.return_invoice_xml_url is not distinct from old.return_invoice_xml_url then
+      new.return_invoice_xml_url := null;
+      new.return_invoice_key     := null;
+    end if;
   end if;
 
   if new.return_invoice_xml_url is distinct from old.return_invoice_xml_url then

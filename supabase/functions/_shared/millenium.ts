@@ -2,10 +2,12 @@
 // Integração Millenium (ERP Forever Liss) — helpers puros.
 //
 // TS puro, sem APIs Deno/Node nem imports: usado pela Edge Function
-// millenium-return-invoice, pelo app (elegibilidade no modal de decisão —
-// app/(client)/cliente/actions.ts) e pelos testes Vitest
-// (__tests__/lib/millenium.test.ts). Toda a regra que decide se a NF de
-// devolução é EMITIDA (efeito fiscal) mora aqui, para ser testada.
+// millenium-return-invoice, pelo app e pelos testes Vitest
+// (__tests__/lib/millenium.test.ts). A regra que decide se a NF de devolução
+// é EMITIDA (efeito fiscal) mora aqui (leitura das respostas do ERP e do
+// relay, planNextStep) e no banco (QUEM entra na fila: view returns_millenium
+// e a trava millenium_claim_issue, migrations 028/030; configuração em
+// millenium_settings).
 //
 // A chamada ao ERP nunca é direta — passa pelo relay de IP fixo
 // (infra/millenium-relay/), porque a TI da Forever Liss só aceita consultas
@@ -19,15 +21,6 @@ export const MILLENIUM_PATHS = {
   /** POST {IDNFE} — manda o ERP EMITIR a NF de devolução integral na Sefaz. */
   devolucaoIntegral: '/api/MILLENIUM!TRQ_FACIL.CHAMADOS.DEVOLUCAOINTEGRAL',
 } as const
-
-/** Runs sem XML (~3h com o cron de 10 min) antes de a devolução sair da automação. */
-export const MILLENIUM_MAX_ATTEMPTS = 18
-
-/**
- * Carência entre o recebimento e a emissão: dá tempo de o operador corrigir
- * chave/depositante/estado (EditReturnDialog) antes de algo irreversível.
- */
-export const MILLENIUM_ISSUE_GRACE_MINUTES = 30
 
 /** Pasta do bucket `invoice-xmls` com os XMLs baixados do ERP. */
 export const MILLENIUM_STORAGE_PREFIX = 'millenium/'
@@ -46,75 +39,6 @@ export function isMilleniumInvoicePath(path: string | null | undefined): boolean
   return typeof path === 'string' && path.startsWith(MILLENIUM_STORAGE_PREFIX)
 }
 
-/**
- * MILLENIUM_SINCE → instante ISO (UTC). Uma data pura (AAAA-MM-DD) vale a
- * partir de 00:00 de São Paulo, como os demais períodos do app. Inválida ou
- * vazia → null (a integração fica desligada).
- */
-export function parseMilleniumSince(value: string | null | undefined): string | null {
-  const v = (value ?? '').trim()
-  if (!v) return null
-  const iso = /^\d{4}-\d{2}-\d{2}$/.test(v) ? `${v}T00:00:00-03:00` : v
-  const t = Date.parse(iso)
-  return Number.isNaN(t) ? null : new Date(t).toISOString()
-}
-
-// ─── Elegibilidade ────────────────────────────────────────────────────────
-
-export interface MilleniumConfig {
-  /** CNPJ principal (14 dígitos) do depositante Forever Liss. */
-  depositorCnpj: string
-  /** Data de corte já normalizada por parseMilleniumSince. */
-  sinceIso: string
-  /**
-   * Piloto: só estas RVs (MILLENIUM_ONLY_RVS, já normalizadas por
-   * parseRvList). Vazio/ausente = todas as elegíveis.
-   */
-  onlyRvs?: string[]
-}
-
-/** "RV1, rv2 ,,RV3" → ["RV1","RV2","RV3"] (maiúsculas, sem vazios). */
-export function parseRvList(value: string | null | undefined): string[] {
-  return (value ?? '')
-    .split(',')
-    .map((v) => v.trim().toUpperCase())
-    .filter(Boolean)
-}
-
-export interface MilleniumCandidateInput {
-  rv?:                 string | null
-  depositorCnpj:       string | null | undefined
-  depositorActive:     boolean | null | undefined
-  accessKey:           string | null | undefined
-  receivedAt:          string
-  itemCount:           number | null | undefined
-  mismatchedItemCount: number | null | undefined
-  fetchAttempts:       number | null | undefined
-}
-
-/**
- * A devolução está (ou ainda vai estar) na fila da emissão automática?
- *
- * É a MESMA regra da query da Edge Function — o app usa para decidir se o
- * modal pode dispensar o anexo do XML. Se as duas divergissem, o modal
- * prometeria uma NF que o worker nunca vai gerar.
- */
-export function isMilleniumCandidate(input: MilleniumCandidateInput, cfg: MilleniumConfig): boolean {
-  if (!cfg.depositorCnpj || !cfg.sinceIso) return false
-  if (input.depositorActive !== true) return false
-  if ((input.depositorCnpj ?? '').replace(/\D/g, '') !== cfg.depositorCnpj) return false
-  if (!input.accessKey) return false
-  // Caixa vazia (0 itens) e "Produto não corresponde": uma devolução INTEGRAL
-  // declararia mercadoria que não voltou — essas ficam no anexo manual.
-  if (!input.itemCount || input.itemCount <= 0) return false
-  if (input.mismatchedItemCount != null) return false
-  if ((input.fetchAttempts ?? 0) >= MILLENIUM_MAX_ATTEMPTS) return false
-  if (cfg.onlyRvs && cfg.onlyRvs.length > 0 && !cfg.onlyRvs.includes((input.rv ?? '').toUpperCase())) {
-    return false
-  }
-  return Date.parse(input.receivedAt) >= Date.parse(cfg.sinceIso)
-}
-
 // ─── Resposta do CONSULTAXMLDEV ───────────────────────────────────────────
 
 export interface InvoiceMeta {
@@ -128,8 +52,24 @@ export interface InvoiceMeta {
   finNFe: string | null
   /** Status do protocolo de autorização (<protNFe>…<cStat>): 100/150 = autorizada. */
   cStat: string | null
-  /** Chaves referenciadas (<refNFe>) — a da NF original tem de estar aqui. */
+  /**
+   * Chaves referenciadas — a da NF original tem de estar aqui. Duas formas:
+   *   - `<NFref><refNFe>` no cabeçalho (a clássica);
+   *   - `<det>…<DFeReferenciado><chaveAcesso>` por item (NT 2025.002, Reforma
+   *     Tributária). É a que o ERP Forever usa hoje: na consulta real de
+   *     2026-12-03, 2 de 3 NFs de devolução não traziam NFref nenhum, só esta.
+   * Sem repetição (cada item repete a mesma chave).
+   */
   referencedKeys: string[]
+}
+
+function referencedKeysOf(xml: string): string[] {
+  const keys = Array.from(xml.matchAll(/<refNFe>(\d{44})<\/refNFe>/g), (m) => m[1])
+  Array.from(xml.matchAll(/<DFeReferenciado\b[^>]*>([\s\S]*?)<\/DFeReferenciado>/g), (block) => {
+    const key = block[1].match(/<chaveAcesso>(\d{44})<\/chaveAcesso>/)?.[1]
+    if (key) keys.push(key)
+  })
+  return keys.filter((k, i) => keys.indexOf(k) === i)
 }
 
 export function extractInvoiceMeta(xml: string): InvoiceMeta {
@@ -139,7 +79,7 @@ export function extractInvoiceMeta(xml: string): InvoiceMeta {
     invoiceKey: xml.match(/<infNFe\b[^>]*\bId="NFe(\d{44})"/)?.[1] ?? null,
     finNFe: xml.match(/<finNFe>(.*?)<\/finNFe>/)?.[1] ?? null,
     cStat: xml.match(/<protNFe\b[\s\S]*?<cStat>(\d+)<\/cStat>/)?.[1] ?? null,
-    referencedKeys: Array.from(xml.matchAll(/<refNFe>(\d{44})<\/refNFe>/g), (m) => m[1]),
+    referencedKeys: referencedKeysOf(xml),
   }
 }
 
@@ -337,15 +277,35 @@ export type NextStep =
   /** Dentro da carência: nem emite nem conta tentativa. */
   | { type: 'hold'; reason: string }
 
+/** Motivo da espera depois que a emissão foi pedida (não é um erro). */
+export const WAITING_XML_REASON = 'emissão pedida ao ERP; aguardando o XML'
+
+/** Carência ainda correndo: não emite nem conta tentativa. */
+export const GRACE_REASON = 'carência antes da emissão'
+
+/**
+ * Motivo curto para `returns.return_invoice_last_error` — aparece para o
+ * operador e o admin. Só texto nosso (nunca trecho da resposta do ERP, que
+ * traz dados do consumidor), numa linha, com teto de tamanho.
+ */
+export function shortReason(reason: string, max = 200): string {
+  const s = reason.replace(/\s+/g, ' ').trim()
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s
+}
+
 /**
  * O que fazer com uma devolução depois da consulta. O POST só sai quando o
- * ERP respondeu 2xx SEM nenhuma NF-e, a devolução nunca foi travada e já
- * passou a carência — qualquer dúvida vira espera, nunca emissão.
+ * ERP respondeu 2xx SEM nenhuma NF-e, a devolução nunca foi travada e a
+ * carência já venceu (`emissionAt`, calculado pela view returns_millenium a
+ * partir de millenium_settings.grace_minutes) — qualquer dúvida vira espera,
+ * nunca emissão. A consulta acontece também durante a carência: no ERP da
+ * Forever a NF de devolução costuma existir antes de a caixa chegar, e então
+ * ela é gravada já na primeira run, sem emissão nenhuma.
  */
 export function planNextStep(input: {
   verdict: Exclude<ConsultaVerdict, { kind: 'abort' }>
   requestedAt: string | null
-  receivedAt: string
+  emissionAt: string
   now: Date
 }): NextStep {
   const v = input.verdict
@@ -357,10 +317,11 @@ export function planNextStep(input: {
     case 'invalid':
       return { type: 'wait', reason: v.reason }
     case 'absent': {
-      if (input.requestedAt) return { type: 'wait', reason: 'emissão já disparada, aguardando o XML' }
-      const ageMinutes = (input.now.getTime() - Date.parse(input.receivedAt)) / 60_000
-      if (ageMinutes < MILLENIUM_ISSUE_GRACE_MINUTES) {
-        return { type: 'hold', reason: `carência de ${MILLENIUM_ISSUE_GRACE_MINUTES} min após o recebimento` }
+      if (input.requestedAt) return { type: 'wait', reason: WAITING_XML_REASON }
+      const emissionAt = Date.parse(input.emissionAt)
+      // Data ilegível nunca libera a emissão
+      if (Number.isNaN(emissionAt) || input.now.getTime() < emissionAt) {
+        return { type: 'hold', reason: GRACE_REASON }
       }
       return { type: 'request' }
     }

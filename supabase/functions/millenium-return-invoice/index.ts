@@ -1,36 +1,47 @@
 // =====================================================================
-// millenium-return-invoice — NF de devolução automática (Forever Liss)
+// millenium-return-invoice — NF de devolução automática (Forever)
 //
-// Roda a cada 10 min via pg_cron (docs/JOBS.md). Para cada devolução do
-// depositante Millenium recebida com chave de acesso e ainda sem NF de
-// devolução: consulta o XML no ERP via relay de IP fixo; se o ERP confirma
-// que não há NF, passada a carência, dispara a emissão — NO MÁXIMO UMA VEZ
-// por chave — e volta a consultar nas próximas runs (polling entre runs,
-// sem sleeps). Best-effort: esgotadas as tentativas, a devolução sai da
-// automação e o anexo manual volta a ser exigido. Ver docs/MILLENIUM.md.
+// Roda a cada 10 min via pg_cron (docs/JOBS.md). A fila é a view
+// returns_millenium (migration 030): devoluções da Forever recebidas a partir
+// da virada, com chave de acesso, sem NF de devolução, em `carencia` ou
+// `buscando`. Para cada uma: consulta o XML no ERP via relay de IP fixo
+// (também durante a carência — no ERP da Forever a NF costuma existir antes de
+// a caixa chegar); se o ERP confirma que não há NF e a carência venceu,
+// dispara a emissão — NO MÁXIMO UMA VEZ por chave — e volta a consultar nas
+// próximas runs (polling entre runs, sem sleeps). Esgotadas as tentativas
+// (millenium_settings.max_attempts), a devolução vai para "Falha ao buscar
+// NF" e o operador decide. Ver docs/MILLENIUM.md e docs/PLANO-FLUXO-FOREVER.md.
+//
+// Configuração: tabela millenium_settings (ativa, depositante, virada,
+// carência, teto, piloto). Secrets só para o relay e o ensaio.
 //
 // A emissão tem efeito fiscal. Por isso a ordem é TRAVAR → POST → (só se
-// for certo que o POST não chegou) DESTRAVAR: qualquer falha no meio deixa
-// a devolução sem emissão automática (anexo manual), nunca com duas NFs.
+// for certo que o POST não chegou) DESTRAVAR. A trava é a RPC
+// millenium_claim_issue, que confere de novo, no instante do update, que a
+// devolução ainda deve ser emitida (chave, carência, estágio). Qualquer falha
+// no meio deixa a devolução sem emissão automática, nunca com duas NFs.
 // As decisões ficam nos helpers puros de ../_shared/millenium.ts (testados).
+//
+// Cada execução grava uma linha em millenium_runs (início, fim, status,
+// motivo de parada, contagens) — é o que o app usa para avisar "integração
+// parada", já que relay/ERP fora não consomem tentativas, de propósito.
 // =====================================================================
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import {
-  MILLENIUM_MAX_ATTEMPTS,
+  GRACE_REASON,
   MILLENIUM_PATHS,
   RELAY_ERROR_HEADER,
+  WAITING_XML_REASON,
   buildRelayRequest,
   classifyRelayResponse,
   interpretConsulta,
   interpretIssuance,
-  isMilleniumCandidate,
   milleniumInvoicePath,
-  parseMilleniumSince,
-  parseRvList,
   planNextStep,
+  shortReason,
   type InvoiceMeta,
-  type MilleniumConfig,
   type MilleniumRelayConfig,
+  type NextStep,
   type RelayOutcome,
 } from '../_shared/millenium.ts'
 
@@ -39,18 +50,14 @@ const supabase = createClient(
   Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
 )
 
-const RELAY_URL      = Deno.env.get('MILLENIUM_RELAY_URL') ?? ''
-const RELAY_TOKEN    = Deno.env.get('MILLENIUM_RELAY_TOKEN') ?? ''
-const BASIC_AUTH     = Deno.env.get('MILLENIUM_BASIC_AUTH') ?? ''
-const DEPOSITOR_CNPJ = (Deno.env.get('MILLENIUM_DEPOSITOR_CNPJ') ?? '').replace(/\D/g, '')
-// Data de corte: devoluções recebidas antes dela nunca entram na fila — a
-// emissão tem efeito fiscal no ERP e não pode disparar para o histórico.
-const SINCE_RAW      = Deno.env.get('MILLENIUM_SINCE') ?? ''
-// Piloto: só estas RVs (vírgula). Vazio = todas as elegíveis.
-const ONLY_RVS       = parseRvList(Deno.env.get('MILLENIUM_ONLY_RVS'))
+const RELAY_URL   = Deno.env.get('MILLENIUM_RELAY_URL') ?? ''
+const RELAY_TOKEN = Deno.env.get('MILLENIUM_RELAY_TOKEN') ?? ''
+const BASIC_AUTH  = Deno.env.get('MILLENIUM_BASIC_AUTH') ?? ''
 // Ensaio: consulta o ERP de verdade (GET, só leitura), mas não emite, não grava
-// no banco nem no storage — só loga o que faria. Ver docs/MILLENIUM.md.
-const DRY_RUN        = ['1', 'true', 'sim'].includes((Deno.env.get('MILLENIUM_DRY_RUN') ?? '').toLowerCase())
+// nas devoluções nem no storage — só loga o que faria. Roda mesmo com a
+// integração desligada (millenium_settings.active = false), desde que o
+// depositante e a virada estejam configurados. Ver docs/MILLENIUM.md.
+const DRY_RUN     = ['1', 'true', 'sim'].includes((Deno.env.get('MILLENIUM_DRY_RUN') ?? '').toLowerCase())
 
 const BATCH_LIMIT      = 200
 // O relay desiste em ~40 s (10 s para conectar + 30 s de resposta); o fetch
@@ -59,17 +66,41 @@ const FETCH_TIMEOUT_MS = 45_000
 // Nenhuma chamada nova ao ERP começa depois disso: a pior run (orçamento +
 // uma chamada no limite) fica abaixo do wall-clock limit da Edge Function.
 const RUN_BUDGET_MS    = 60_000
+// Histórico de runs mantido para o aviso de "integração parada".
+const RUNS_RETENTION_DAYS = 7
 
+interface Settings {
+  active:       boolean
+  depositor_id: string | null
+  since:        string | null
+}
+
+/** Linha da view returns_millenium (só as colunas usadas aqui). */
 interface PendingReturn {
-  id:                             string
-  rv:                             string
-  status:                         string
-  access_key:                     string
-  received_at:                    string
-  item_count:                     number
-  mismatched_item_count:          number | null
-  return_invoice_requested_at:    string | null
-  return_invoice_fetch_attempts:  number
+  id:                            string
+  rv:                            string
+  status:                        string
+  access_key:                    string
+  return_invoice_requested_at:   string | null
+  return_invoice_fetch_attempts: number
+  return_invoice_last_error:     string | null
+  emission_at:                   string
+  millenium_max_attempts:        number
+}
+
+interface Stats {
+  fetched:   number
+  requested: number
+  waiting:   number
+  held:      number
+  failed:    number
+}
+
+interface RunResult {
+  status:   number
+  body:     Record<string, unknown>
+  stopped?: string
+  stats?:   Stats
 }
 
 interface RelayCall {
@@ -79,81 +110,71 @@ interface RelayCall {
 }
 
 Deno.serve(async (_req) => {
-  const sinceIso = parseMilleniumSince(SINCE_RAW)
-  if (!RELAY_URL || !RELAY_TOKEN || !BASIC_AUTH || !DEPOSITOR_CNPJ || !sinceIso) {
-    if (SINCE_RAW && !sinceIso) console.error(`[millenium] MILLENIUM_SINCE inválida: "${SINCE_RAW}"`)
-    console.log('[millenium] disabled — faltam secrets MILLENIUM_* (ver docs/MILLENIUM.md)')
+  const { data: settings, error: setErr } = await supabase
+    .from('millenium_settings')
+    .select('active, depositor_id, since')
+    .eq('id', true)
+    .maybeSingle<Settings>()
+  if (setErr || !settings) {
+    console.error('[millenium] não consegui ler millenium_settings:', setErr?.message ?? 'linha ausente')
+    return json({ error: 'settings_unavailable' }, 500)
+  }
+  if (!settings.depositor_id || !settings.since) {
+    console.log('[millenium] disabled — depositante/virada não configurados em millenium_settings')
     return json({ disabled: true })
   }
-  const relay: MilleniumRelayConfig = { relayUrl: RELAY_URL, relayToken: RELAY_TOKEN, basicAuth: BASIC_AUTH }
-  const cfg: MilleniumConfig = { depositorCnpj: DEPOSITOR_CNPJ, sinceIso, onlyRvs: ONLY_RVS }
+  if (!settings.active && !DRY_RUN) {
+    console.log('[millenium] disabled — millenium_settings.active = false')
+    return json({ disabled: true })
+  }
+
+  const runId = await startRun()
+  let result: RunResult
+  try {
+    result = await processQueue()
+  } catch (e) {
+    console.error('[millenium] erro interno:', errMsg(e))
+    result = { status: 500, body: { error: errMsg(e) }, stopped: shortReason(`erro interno: ${errMsg(e)}`) }
+  }
+  await finishRun(runId, result)
+  return json(result.body, result.status)
+})
+
+async function processQueue(): Promise<RunResult> {
   const tag = DRY_RUN ? '[millenium][ensaio]' : '[millenium]'
-  if (DRY_RUN) console.log(`${tag} modo ensaio: nada será emitido nem gravado`)
-  if (ONLY_RVS.length > 0) console.log(`${tag} piloto restrito a: ${ONLY_RVS.join(', ')}`)
+  if (!RELAY_URL || !RELAY_TOKEN || !BASIC_AUTH) {
+    const stopped = 'faltam os secrets MILLENIUM_RELAY_URL / MILLENIUM_RELAY_TOKEN / MILLENIUM_BASIC_AUTH'
+    console.error(`${tag} ${stopped}`)
+    return { status: 500, body: { error: 'missing_secrets' }, stopped }
+  }
+  const relay: MilleniumRelayConfig = { relayUrl: RELAY_URL, relayToken: RELAY_TOKEN, basicAuth: BASIC_AUTH }
+  if (DRY_RUN) console.log(`${tag} modo ensaio: nada será emitido nem gravado nas devoluções`)
+
   const started = Date.now()
   const hasBudget = () => Date.now() - started < RUN_BUDGET_MS
 
-  // Só o depositante ativo: desde a migration 027 o CNPJ de um depositante
-  // inativo pode ser reusado, então pode haver mais de uma linha com ele.
-  const { data: depositor, error: depErr } = await supabase
-    .from('depositors')
-    .select('id')
-    .eq('cnpj', DEPOSITOR_CNPJ)
-    .eq('active', true)
-    .single()
-  if (depErr || !depositor) {
-    console.error(`[millenium] depositante CNPJ ${DEPOSITOR_CNPJ} não encontrado:`, depErr?.message)
-    return json({ error: 'depositor_not_found' }, 500)
-  }
-
-  // Mesmos critérios de isMilleniumCandidate (aplicado de novo abaixo como
-  // guarda). Menos tentativas primeiro: as recém-recebidas não ficam atrás
-  // das que já aguardam o XML há horas.
-  let query = supabase
-    .from('returns')
+  // A regra de quem entra na fila mora na view (migration 030) — a mesma que
+  // o app usa para mostrar os estágios. Menos tentativas primeiro: as
+  // recém-recebidas não ficam atrás das que aguardam o XML há horas.
+  const { data: rows, error } = await supabase
+    .from('returns_millenium')
     .select(
-      'id, rv, status, access_key, received_at, item_count, mismatched_item_count, ' +
-      'return_invoice_requested_at, return_invoice_fetch_attempts',
+      'id, rv, status, access_key, return_invoice_requested_at, return_invoice_fetch_attempts, ' +
+      'return_invoice_last_error, emission_at, millenium_max_attempts',
     )
-    .eq('depositor_id', depositor.id)
-    .not('access_key', 'is', null)
-    .is('return_invoice_xml_url', null)
-    .lt('return_invoice_fetch_attempts', MILLENIUM_MAX_ATTEMPTS)
-    .gte('received_at', sinceIso)
-    .gt('item_count', 0)
-    .is('mismatched_item_count', null)
+    .in('nf_stage', ['carencia', 'buscando'])
     .order('return_invoice_fetch_attempts', { ascending: true })
     .order('received_at', { ascending: true })
     .limit(BATCH_LIMIT)
-  if (ONLY_RVS.length > 0) query = query.in('rv', ONLY_RVS)
-  const { data: rows, error } = await query
+  if (error) throw new Error(`fila: ${error.message}`)
 
-  if (error) {
-    console.error('[millenium] query error:', error.message)
-    return json({ error: error.message }, 500)
-  }
-
-  const queue = ((rows ?? []) as unknown as PendingReturn[]).filter((r) =>
-    isMilleniumCandidate(
-      {
-        rv:                  r.rv,
-        depositorCnpj:       DEPOSITOR_CNPJ,
-        depositorActive:     true,
-        accessKey:           r.access_key,
-        receivedAt:          r.received_at,
-        itemCount:           r.item_count,
-        mismatchedItemCount: r.mismatched_item_count,
-        fetchAttempts:       r.return_invoice_fetch_attempts,
-      },
-      cfg,
-    ),
-  )
+  const queue = (rows ?? []) as unknown as PendingReturn[]
+  const stats: Stats = { fetched: 0, requested: 0, waiting: 0, held: 0, failed: 0 }
   if (queue.length === 0) {
-    console.log('[millenium] fila vazia')
-    return json({ fetched: 0, requested: 0, waiting: 0, held: 0, failed: 0 })
+    console.log(`${tag} fila vazia`)
+    return { status: 200, body: { ...stats, ...(DRY_RUN ? { dryRun: true } : {}) }, stats }
   }
 
-  const stats = { fetched: 0, requested: 0, waiting: 0, held: 0, failed: 0 }
   let stopped: string | null = null
   let aborted = false
 
@@ -177,16 +198,13 @@ Deno.serve(async (_req) => {
       const step = planNextStep({
         verdict,
         requestedAt: r.return_invoice_requested_at,
-        receivedAt:  r.received_at,
+        emissionAt:  r.emission_at,
         now:         new Date(),
       })
 
       if (DRY_RUN) {
         console.log(`${tag} ${r.rv}: ${describeStep(step)}`)
-        if (step.type === 'persist') stats.fetched++
-        else if (step.type === 'request') stats.requested++
-        else if (step.type === 'hold') stats.held++
-        else stats.waiting++
+        countStep(stats, step)
         continue
       }
 
@@ -196,6 +214,7 @@ Deno.serve(async (_req) => {
           stats.fetched++
           break
         case 'hold':
+          await touchChecked(r)
           stats.held++
           break
         case 'wait':
@@ -207,16 +226,19 @@ Deno.serve(async (_req) => {
             stopped = 'orçamento de tempo da run esgotado antes da emissão'
             break rows
           }
-          const result = await issueOnce(relay, r)
-          if (result === 'requested') {
+          const outcome = await issueOnce(relay, r)
+          if (outcome === 'requested') {
             stats.requested++
-          } else if (result === 'taken') {
-            await registerAttempt(r, 'a chave já teve a emissão disparada por outra devolução')
+          } else if (outcome === 'taken') {
+            await registerAttempt(r, 'a chave já teve a emissão pedida por outra devolução')
             stats.waiting++
-          } else if (result === 'lost') {
-            console.log(`${tag} ${r.rv}: outra execução travou esta devolução antes — nada a fazer`)
+          } else if (outcome === 'skipped') {
+            // Editada durante a run (chave, carência reiniciada…) ou travada
+            // por outra execução: nada a fazer agora, a próxima run reavalia.
+            console.log(`${tag} ${r.rv}: não é mais para emitir agora — nada feito`)
+            stats.held++
           } else {
-            stopped = result.stop
+            stopped = outcome.stop
             aborted = true
             break rows
           }
@@ -224,7 +246,7 @@ Deno.serve(async (_req) => {
         }
       }
     } catch (e) {
-      console.error(`[millenium] ${r.rv}:`, e instanceof Error ? e.message : e)
+      console.error(`${tag} ${r.rv}:`, errMsg(e))
       stats.failed++
     }
   }
@@ -234,10 +256,22 @@ Deno.serve(async (_req) => {
     `${tag} fetched=${stats.fetched} requested=${stats.requested} waiting=${stats.waiting} ` +
     `held=${stats.held} failed=${stats.failed}`,
   )
-  return json({ ...stats, ...(DRY_RUN ? { dryRun: true } : {}), ...(stopped ? { stopped } : {}) }, aborted ? 503 : 200)
-})
+  return {
+    status: aborted ? 503 : 200,
+    body: { ...stats, ...(DRY_RUN ? { dryRun: true } : {}), ...(stopped ? { stopped } : {}) },
+    stopped: stopped ?? undefined,
+    stats,
+  }
+}
 
-function describeStep(step: ReturnType<typeof planNextStep>): string {
+function countStep(stats: Stats, step: NextStep) {
+  if (step.type === 'persist') stats.fetched++
+  else if (step.type === 'request') stats.requested++
+  else if (step.type === 'hold') stats.held++
+  else stats.waiting++
+}
+
+function describeStep(step: NextStep): string {
   switch (step.type) {
     case 'persist': return `GRAVARIA o XML (NF ${step.meta.nnf ?? '?'}, chave ${step.meta.invoiceKey ?? '?'})`
     case 'request': return 'EMITIRIA a NF de devolução (POST DEVOLUCAOINTEGRAL)'
@@ -245,6 +279,40 @@ function describeStep(step: ReturnType<typeof planNextStep>): string {
     case 'wait':    return `contaria uma tentativa (${step.reason})`
   }
 }
+
+// ─── Runs ────────────────────────────────────────────────────────────────
+
+async function startRun(): Promise<number | null> {
+  const cutoff = new Date(Date.now() - RUNS_RETENTION_DAYS * 86_400_000).toISOString()
+  await supabase.from('millenium_runs').delete().lt('started_at', cutoff)
+  const { data, error } = await supabase
+    .from('millenium_runs')
+    .insert({ dry_run: DRY_RUN })
+    .select('id')
+    .single()
+  if (error) {
+    // Sem o registro a run segue: só o aviso de "integração parada" perde esta linha
+    console.error('[millenium] não consegui registrar a run:', error.message)
+    return null
+  }
+  return data.id as number
+}
+
+async function finishRun(runId: number | null, result: RunResult): Promise<void> {
+  if (runId === null) return
+  const { error } = await supabase
+    .from('millenium_runs')
+    .update({
+      finished_at: new Date().toISOString(),
+      http_status: result.status,
+      stopped:     result.stopped ? shortReason(result.stopped, 300) : null,
+      stats:       result.stats ?? {},
+    })
+    .eq('id', runId)
+  if (error) console.error('[millenium] não consegui fechar a run:', error.message)
+}
+
+// ─── Relay ───────────────────────────────────────────────────────────────
 
 async function callRelay(
   cfg: MilleniumRelayConfig,
@@ -282,34 +350,30 @@ async function callRelay(
   return { outcome: classifyRelayResponse(res.status, res.headers.get(RELAY_ERROR_HEADER)), body, raw }
 }
 
+// ─── Emissão ─────────────────────────────────────────────────────────────
+
 /**
  * Trava a devolução e dispara a emissão. Retorna:
  *   'requested' — o ERP recebeu o POST;
- *   'taken'     — outra devolução com a mesma chave já disparou a emissão;
- *   'lost'      — outra execução travou esta devolução antes;
+ *   'taken'     — outra devolução com a mesma chave já pediu a emissão;
+ *   'skipped'   — a trava recusou: a devolução mudou durante a run (chave,
+ *                 carência reiniciada, saiu da fila) ou outra execução travou;
  *   { stop }    — relay/ERP com problema: encerrar a run.
  */
 async function issueOnce(
   cfg: MilleniumRelayConfig,
   r: PendingReturn,
-): Promise<'requested' | 'taken' | 'lost' | { stop: string }> {
-  // 1. TRAVA antes do POST — condicional, então duas execuções simultâneas
-  //    não passam juntas; o índice único em requested_key barra a mesma chave
-  //    em outra devolução (23505).
-  const { data: claimed, error: claimErr } = await supabase
-    .from('returns')
-    .update({
-      return_invoice_requested_at:  new Date().toISOString(),
-      return_invoice_requested_key: r.access_key,
-    })
-    .eq('id', r.id)
-    .is('return_invoice_requested_at', null)
-    .select('id')
+): Promise<'requested' | 'taken' | 'skipped' | { stop: string }> {
+  // 1. TRAVA antes do POST, conferida no banco contra a regra da view
+  const { data: claimed, error: claimErr } = await supabase.rpc('millenium_claim_issue', {
+    p_return_id:  r.id,
+    p_access_key: r.access_key,
+  })
   if (claimErr) {
     if (claimErr.code === '23505') return 'taken'
     throw new Error(`trava da emissão: ${claimErr.message}`)
   }
-  if (!claimed || claimed.length === 0) return 'lost'
+  if (claimed !== true) return 'skipped'
 
   // 2. POST
   const post = await callRelay(cfg, 'POST', MILLENIUM_PATHS.devolucaoIntegral, r.access_key)
@@ -324,9 +388,15 @@ async function issueOnce(
       `[millenium] ${r.rv}: a emissão PODE ter chegado ao ERP (${verdict.reason}) — ` +
       'trava mantida (nunca repetir); o XML segue sendo consultado nas próximas runs',
     )
+    await markChecked(r, 'o pedido de emissão pode ter chegado ao ERP sem resposta; aguardando o XML')
     return { stop: verdict.reason }
   }
-  console.log(`[millenium] ${r.rv}: emissão disparada — ERP respondeu ${verdict.status}: ${snippet(post.raw)}`)
+  console.log(`[millenium] ${r.rv}: emissão pedida — ERP respondeu ${verdict.status}: ${snippet(post.raw)}`)
+  // Status de erro fica como motivo (as esperas seguintes o preservam)
+  await markChecked(
+    r,
+    verdict.status >= 200 && verdict.status < 300 ? null : `o ERP respondeu ${verdict.status} ao pedido de emissão`,
+  )
   return 'requested'
 }
 
@@ -336,25 +406,57 @@ async function releaseClaim(r: PendingReturn): Promise<void> {
     .update({ return_invoice_requested_at: null, return_invoice_requested_key: null })
     .eq('id', r.id)
   if (error) {
-    // A trava fica: sem emissão automática para esta devolução (anexo manual)
+    // A trava fica: sem emissão automática para esta devolução (vai a falha)
     console.error(`[millenium] ${r.rv}: não consegui liberar a trava (${error.message}) — fica sem emissão automática`)
   }
 }
 
-async function registerAttempt(r: PendingReturn, reason: string): Promise<void> {
-  const attempts = r.return_invoice_fetch_attempts + 1
+// ─── Gravações nas devoluções ────────────────────────────────────────────
+
+/** Consulta feita, sem tentativa contada (carência). */
+async function touchChecked(r: PendingReturn): Promise<void> {
   const { error } = await supabase
     .from('returns')
-    .update({ return_invoice_fetch_attempts: attempts })
+    .update({ return_invoice_last_checked_at: new Date().toISOString() })
+    .eq('id', r.id)
+  if (error) throw new Error(`última consulta: ${error.message}`)
+}
+
+/** Consulta feita + motivo (null = sem problema). */
+async function markChecked(r: PendingReturn, lastError: string | null): Promise<void> {
+  const { error } = await supabase
+    .from('returns')
+    .update({
+      return_invoice_last_checked_at: new Date().toISOString(),
+      return_invoice_last_error:      lastError ? shortReason(lastError) : null,
+    })
+    .eq('id', r.id)
+  if (error) console.error(`[millenium] ${r.rv}: não consegui gravar a última consulta (${error.message})`)
+}
+
+async function registerAttempt(r: PendingReturn, reason: string): Promise<void> {
+  const attempts = r.return_invoice_fetch_attempts + 1
+  // "Aguardando o XML" não é erro: se já havia um motivo real (ex.: o ERP
+  // respondeu 500 ao pedido de emissão), ele é o que o operador precisa ver.
+  const lastError = reason === WAITING_XML_REASON && r.return_invoice_last_error
+    ? r.return_invoice_last_error
+    : shortReason(reason)
+  const { error } = await supabase
+    .from('returns')
+    .update({
+      return_invoice_fetch_attempts:  attempts,
+      return_invoice_last_checked_at: new Date().toISOString(),
+      return_invoice_last_error:      lastError,
+    })
     .eq('id', r.id)
   if (error) throw new Error(`tentativas: ${error.message}`)
 
-  if (attempts >= MILLENIUM_MAX_ATTEMPTS) {
+  if (attempts >= r.millenium_max_attempts) {
     const where = r.status === 'awaiting_decision'
-      ? 'o cliente terá de anexar o XML na decisão'
+      ? 'vai para "Falha ao buscar NF" — o operador decide (anexo manual ou Tentar de novo)'
       : 'JÁ DECIDIDA sem NF de devolução — tratar manualmente'
-    console.warn(`[millenium] ${r.rv}: ${attempts} tentativas esgotadas (${reason}) — sai da automação; ${where}`)
-  } else if (reason !== 'emissão já disparada, aguardando o XML') {
+    console.warn(`[millenium] ${r.rv}: ${attempts} tentativas esgotadas (${lastError}) — ${where}`)
+  } else if (reason !== WAITING_XML_REASON && reason !== GRACE_REASON) {
     console.warn(`[millenium] ${r.rv}: sem XML nesta run (${reason})`)
   }
 }
@@ -366,11 +468,15 @@ async function persistXml(r: PendingReturn, xml: string, meta: InvoiceMeta): Pro
     .upload(path, new Blob([xml], { type: 'text/xml' }), { contentType: 'text/xml', upsert: true })
   if (upErr) throw new Error(`storage: ${upErr.message}`)
 
-  const update: Record<string, unknown> = { return_invoice_xml_url: path }
+  const update: Record<string, unknown> = {
+    return_invoice_xml_url:         path,
+    return_invoice_last_checked_at: new Date().toISOString(),
+    return_invoice_last_error:      null,
+  }
   // Chave da NF de devolução para os relatórios (sem esperar o backfill)
   if (meta.invoiceKey) update.return_invoice_key = meta.invoiceKey
 
-  // Condicional: se o cliente anexou um XML entre a consulta e agora, o dele vale
+  // Condicional: se alguém anexou um XML entre a consulta e agora, o dele vale
   const { data: updated, error: updErr } = await supabase
     .from('returns')
     .update(update)
@@ -380,11 +486,13 @@ async function persistXml(r: PendingReturn, xml: string, meta: InvoiceMeta): Pro
   if (updErr) throw new Error(`update: ${updErr.message}`)
   if (!updated || updated.length === 0) {
     await supabase.storage.from('invoice-xmls').remove([path])
-    console.log(`[millenium] ${r.rv}: o cliente anexou um XML nesse meio-tempo — o automático foi descartado`)
+    console.log(`[millenium] ${r.rv}: um XML foi anexado nesse meio-tempo — o automático foi descartado`)
     return
   }
   console.log(`[millenium] ${r.rv}: XML salvo (NF ${meta.nnf ?? '?'})`)
 }
+
+// ─── Utilitários ─────────────────────────────────────────────────────────
 
 function snippet(raw: string): string {
   const s = raw.replace(/\s+/g, ' ').trim()
