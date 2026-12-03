@@ -1,0 +1,274 @@
+# Plano — Fluxo Forever (operador decide, NF de devolução automática)
+
+> Status: **plano aprovado para implementação** (2026-12-03). Branch
+> `feat/millenium-nf-devolucao`. Nada entra na `main` sem pedido explícito.
+> Complementa `docs/MILLENIUM.md` (a integração com o ERP), que será
+> atualizado ao final.
+
+## 1. Resumo
+
+Nas devoluções **Forever**, a Logvale faz tudo e o cliente só acompanha:
+
+1. o operador recebe a devolução (wizard de 7 etapas, sem mudança);
+2. o sistema emite e busca sozinho a NF de devolução no ERP Millenium;
+3. com a NF pronta, o **operador decide** (Estoque / Retirada / Reembalagem / Tratativa);
+4. o operador faz a tratativa em `/operador/tratativas`, como hoje.
+
+O cliente vê o andamento (estágio) e baixa a NF de devolução, mas **não decide**.
+
+## 2. Decisões tomadas
+
+| # | Tema | Decisão |
+|---|---|---|
+| D1 | Quem entra no fluxo | Depositante **Forever** **e** `received_at >= data de virada`. |
+| D2 | Devoluções Forever anteriores à virada | **Terminam no fluxo do cliente** (cliente decide, 72h vale, anexo manual). |
+| D3 | Caixa vazia / Produto não corresponde | Fora da automação; decisão **liberada na hora**, XML **opcional** em qualquer decisão. |
+| D4 | Chave informada depois | **Operador e cliente** podem informar; a devolução entra na automação. |
+| D5 | Nome na interface | **"Forever"**. |
+| D6 | Carência antes da emissão | **10 minutos**, contados de quando a devolução **entra na fila**: recebimento, chave informada depois, ou correção de depositante/estado que a torne elegível. |
+| D7 | Chave informada após decisão sem XML | O worker **emite mesmo assim**; a decisão não muda, a NF só aparece para download. |
+| D8 | Decidir antes da NF | **Não**: botões bloqueados em carência e busca. |
+| D9 | Editar depois da emissão | Chave, depositante e estado dos itens **bloqueados** depois que a emissão foi pedida. |
+| D10 | Fonte da configuração | **Uma só, no banco** (tabela `millenium_settings`) — sai `MILLENIUM_DEPOSITOR_CNPJ` / `MILLENIUM_SINCE` / `MILLENIUM_ONLY_RVS` da Vercel e dos secrets. |
+
+## 3. Estágios
+
+O estágio **não é gravado**: é calculado numa view SQL a partir das colunas que já
+existem. Há duas camadas:
+
+**`nf_stage`** — situação da NF de devolução (independe da decisão):
+
+| Ordem | Condição | `nf_stage` | Motivo exibido |
+|---|---|---|---|
+| 1 | `return_invoice_xml_url` preenchido | `nf_ok` | — |
+| 2 | `item_count = 0` | `sem_automacao` | Caixa vazia |
+| 3 | `mismatched_item_count is not null` | `sem_automacao` | Produto não corresponde |
+| 4 | `access_key is null` | `sem_automacao` | Sem chave de acesso |
+| 5 | piloto ativo e RV fora dele | `sem_automacao` | Fora do piloto |
+| 6 | `fetch_attempts >= max_attempts` | `falha` | `return_invoice_last_error` |
+| 7 | sem trava e `now() < return_invoice_grace_from + grace` | `carencia` | "Emissão em N min" |
+| 8 | demais | `buscando` | tentativa n / max + último motivo |
+
+**`flow_stage`** — o que a tela mostra:
+
+| `status` | `flow_stage` |
+|---|---|
+| `processed` | `concluida` |
+| `decided` | `decidida` |
+| `awaiting_decision` | `nf_stage`, com `nf_ok` → `nf_pronta` |
+
+Rótulos:
+
+| `flow_stage` | Operador | Cliente |
+|---|---|---|
+| `carencia` | Em carência — emissão em N min | Buscando NF |
+| `buscando` | Buscando NF (n/18) | Buscando NF |
+| `falha` | Falha ao buscar NF + motivo | Falha ao buscar NF |
+| `sem_automacao` | Sem NF automática + motivo | Em análise pela Logvale |
+| `nf_pronta` | NF pronta — decidir | NF emitida — aguardando decisão |
+| `decidida` | Decidida: \<decisão\> | Decidida: \<decisão\> |
+| `concluida` | Concluída | Concluída |
+
+O motivo técnico (`last_error`) **só aparece para operador e admin**. Ele é curto e nunca
+leva trecho do corpo da resposta do ERP, que pode trazer dados do consumidor.
+
+## 4. Regras de decisão do operador
+
+| `nf_stage` | Estoque / Retirada / Reembalagem | Tratativa |
+|---|---|---|
+| `carencia`, `buscando` | bloqueado | bloqueado |
+| `nf_ok` | liberado, sem anexo | liberado |
+| `falha` | XML manual **obrigatório** | liberado, sem XML |
+| `sem_automacao` (sem chave / fora do piloto) | XML manual **obrigatório** | liberado, sem XML |
+| `sem_automacao` (Caixa vazia / não corresponde) | liberado, XML **opcional** | liberado |
+
+Reenvio não aparece: é só da Blackskull. A regra fica numa função pura
+(`lib/forever-flow.ts`), usada pelo modal **e** revalidada no servidor.
+
+## 5. Fases de implementação
+
+### Fase 0 — Preparação
+- [ ] Commitar as correções de 03/12 que estão pendentes na worktree (com o seu OK).
+- [ ] Rebasear a branch na `main` atual (`062f918`, coluna "Nº NF Origem"), que mexe nas mesmas tabelas.
+
+### Fase A — Banco
+
+A `028` ainda não foi aplicada em nenhum banco, então é **editada no lugar**. As outras
+são novas.
+
+**`028_millenium_return_invoice.sql` (editar)**
+- [ ] `returns.return_invoice_last_checked_at timestamptz`, `returns.return_invoice_last_error text`.
+- [ ] `returns.return_invoice_grace_from timestamptz` (início da carência) + trigger
+  `BEFORE INSERT OR UPDATE OF access_key, depositor_id, item_count, mismatched_item_count`:
+  quando algum desses campos muda e a emissão ainda não foi pedida
+  (`return_invoice_requested_at is null`), grava `now()`.
+  - Cobre o recebimento, a chave informada depois (`informAccessKeyAction` do cliente, `updateReturnAction` do operador/admin), a troca de depositante para Forever e a troca de estado (ex.: Caixa vazia → Bom).
+  - Qualquer devolução que **entra** na fila ganha os 10 min inteiros para conferência.
+- [ ] Tabela `millenium_settings`, uma linha só (`id boolean primary key default true check (id)`):
+  `active boolean`, `depositor_id uuid`, `since timestamptz`, `grace_minutes int default 10`,
+  `max_attempts int default 18`, `pilot_rvs text[] default '{}'`. RLS: leitura para
+  operador e gestor, escrita só para gestor. O go-live é feito por SQL, sem tela.
+- [ ] Tabela `millenium_runs` (`started_at`, `finished_at`, `http_status`, `stopped text`,
+  `stats jsonb`, `dry_run bool`), para o aviso de integração parada. Leitura para
+  operador e gestor. Limpeza de linhas com mais de 7 dias feita pelo próprio worker.
+
+**`029_decision_source_operator.sql` (nova, sozinha)**
+- [ ] `alter type decision_source add value 'operator'`. Fica num arquivo próprio porque o
+  valor novo não pode ser usado na mesma transação em que é criado.
+
+**`030_forever_flow.sql` (nova)**
+- [ ] `is_forever_flow(depositor_id uuid, received_at timestamptz) returns boolean`
+  (`stable`, `security definer`): `settings.active and depositor_id = settings.depositor_id and received_at >= settings.since`.
+- [ ] View `returns_forever` **com `security_invoker = on`**, para respeitar o RLS do
+  cliente. Sem isso a view rodaria como dona e vazaria devoluções de outros clientes.
+  Colunas: id, rv, status, decision, `nf_stage`, `flow_stage`, motivo, tentativas,
+  `emission_at` (fim da carência), trava etc.
+- [ ] Policy `clients decide their returns`: acrescentar `and not is_forever_flow(depositor_id, received_at)`
+  no `using`, para que o cliente não consiga decidir nem pela API.
+- [ ] `job_auto_decision()` e view `returns_needing_warning`: ignorar `is_forever_flow(...)`,
+  ou seja, sem 72h e sem e-mail de 48h para essas devoluções.
+- [ ] `get_admin_dashboard` (`create or replace`):
+  - devoluções do fluxo Forever saem dos baldes de prazo (vencidas / a vencer) e entram num contador `foreverFlow`;
+  - `decidedByOperator` entra ao lado de `decidedByClient` / `decidedAuto`.
+- [ ] Nova RPC `get_forever_dashboard(p_from, p_to)` (`security definer`, só para gestor
+  ativo), com o conteúdo da Fase F.
+
+**Validação:** rodar 028–030 num Postgres local em Docker, como no teste ponta a ponta
+de 03/12. Cenários:
+- os estágios da view;
+- o cliente lendo pela view, vendo só as devoluções dele;
+- o cliente tentando decidir uma devolução do fluxo Forever, e sendo barrado;
+- o job de 72h e o aviso de 48h ignorando o fluxo Forever;
+- a trigger de `return_invoice_grace_from`.
+
+### Fase B — Worker (`supabase/functions/millenium-return-invoice/`)
+- [ ] Ler a configuração de `millenium_settings`, não mais dos secrets.
+  - Os secrets ficam só para o relay (`MILLENIUM_RELAY_URL`, `MILLENIUM_RELAY_TOKEN`, `MILLENIUM_BASIC_AUTH`) e para o `MILLENIUM_DRY_RUN`.
+  - Com `active = false` a function não faz nada; o ensaio (`DRY_RUN`) roda mesmo assim, desde que `since` esteja preenchido.
+- [ ] Fila = `returns_forever` com `nf_stage in ('carencia','buscando')`, **sem filtro de
+  status**, para que uma decidida que ganhou chave depois também receba a NF (D7).
+  Ordem: menos tentativas primeiro, depois as mais antigas. Isso substitui o filtro
+  duplicado em TS: `isMilleniumCandidate` sai, e a regra fica só no SQL.
+- [ ] `planNextStep` recebe `graceFrom`, `graceMinutes` e `maxAttempts`, que vêm da configuração.
+  `MILLENIUM_ISSUE_GRACE_MINUTES` passa a ser só o valor padrão: **10**.
+- [ ] Cada consulta grava `last_checked_at` e, quando há problema, `last_error` (motivo
+  curto). Quando o XML é gravado, `last_error` volta a `null`.
+- [ ] Cada run grava uma linha em `millenium_runs`, inclusive as interrompidas, com o motivo em `stopped`.
+- [ ] Mantidos sem mudança:
+  - trava antes do POST e índice único por chave;
+  - interpretação do `X-Relay-Error`;
+  - validação do XML (finNFe 4, cStat 100/150, refNFe);
+  - gravação condicional do XML (se alguém anexou um XML manual, o manual vence).
+
+O tempo até a emissão fica entre 10 e 20 min depois de a chave entrar (carência + intervalo do
+cron de 10 min). O XML chega numa run seguinte, conforme o ERP processar.
+
+### Fase C — Operador
+- [ ] Sidebar: item **Forever** em "Operação", depois de "Tratativas". Só aparece com `settings.active`.
+- [ ] Página `app/(operator)/operador/forever/`:
+  - aviso no topo quando a integração está parada: última run com `stopped`, ou nenhuma run há mais de 30 min;
+  - contadores clicáveis por `flow_stage`, no padrão `StatCard` da Visão geral, com destaque para `nf_pronta` e `falha`;
+  - tabela paginada: RV, Nº NF Origem (`InvoiceNumberCell`), recebida em, estágio, motivo, tentativas; filtros de estágio e RV com leitura do scanner;
+  - por estágio: em `carencia`, a contagem para a emissão e o botão **Editar** (`EditReturnDialog`); em `nf_pronta`, os **botões de decisão**; em `falha`, **Tentar de novo** / **Anexar XML** / decisão; em `sem_automacao`, **Informar chave** (via edição) / **Anexar XML** / decisão.
+- [ ] Modal de decisão: mover `DecisionModal` para `components/shared/`, com um modo de
+  operador que aplica as regras da seção 4. O upload do XML manual usa
+  `invoice-xmls/decisions/<id>/…`, que o operador já pode gravar (`001_storage`).
+- [ ] Ações em `app/(operator)/operador/forever/actions.ts`:
+  - `decideForeverReturnAction`: revalida no servidor o papel, se a devolução é do fluxo Forever, o estágio e a regra de XML. Grava `decided_by = operador`, `decided_by_type = 'operator'`, e `return_invoice_key` quando o XML for manual. Nunca sobrescreve um XML que já existe.
+  - `retryForeverInvoiceAction`: só no estágio `falha`; zera `fetch_attempts` e `last_error`. É seguro porque, se a NF já foi pedida, a trava continua e o worker só volta a consultar. Registra em `return_edits` ("Tentativas da NF: 18 → 0").
+- [ ] Tratativas, Minhas Devoluções e detalhes: em decisão de operador, mostrar
+  "Operador: \<nome\>" (o nome vem do admin client, como no `ReturnEditHistory`).
+  Atualizar os tipos `'client' | 'auto'` para incluir `'operator'`.
+
+### Fase D — Cliente
+- [ ] `getClientReturnsAction`: trazer `flow_stage` (via `returns_forever`) e a flag `foreverFlow`.
+- [ ] `returns-table`: nas linhas `foreverFlow`, mostrar o **badge de estágio** no lugar dos
+  botões, com a mensagem "Decisão feita pela Logvale" e sem contagem de prazo. O download
+  da NF de devolução aparece assim que existir.
+- [ ] `submitDecisionAction`: recusar devolução do fluxo Forever ("Esta devolução é decidida pela Logvale").
+- [ ] Desfazer o `milleniumAuto`, que tornava o anexo opcional no modal do cliente: com D1 e D2, nenhuma devolução do fluxo do cliente tem NF automática.
+  - Fica o ajuste "nunca gravar `null` em `return_invoice_xml_url`", que é inofensivo.
+  - `lib/env.ts` perde as variáveis `MILLENIUM_*`.
+- [ ] Notas Pendentes: continua aceitando chave de devolução Forever (D4). Nada muda na tela.
+- [ ] `DECIDED_BY_LABELS.operator = 'Operador (Logvale)'` no histórico e na exportação XLSX do cliente.
+
+### Fase E — Edição (`lib/actions/edit-return.ts`, `lib/return-edit.ts`, `EditReturnDialog`)
+- [ ] Com `return_invoice_requested_at` preenchido: chave, depositante e estado dos itens
+  **bloqueados** no diálogo e recusados no servidor, para operador e gestor. A mensagem
+  explica que a NF de devolução já foi pedida ao ERP.
+- [ ] Fluxo Forever não tem prazo: na troca de depositante, a pergunta "manter / reiniciar 72h"
+  não aparece quando a devolução cai no fluxo Forever.
+- [ ] Mudar chave, depositante ou estado dentro da carência reinicia a carência (é a trigger de `return_invoice_grace_from`).
+
+### Fase F — Admin
+- [ ] Bloco **Forever** em `/admin`, via `get_forever_dashboard`:
+  - **Agora:**
+    - saúde da integração: última run, se está ok ou parada, e o motivo;
+    - quantas devoluções em cada `flow_stage`;
+    - alerta para "NF pronta sem decisão há > 24 h" e para `falha`.
+  - **No período** (recebidas em `[from, to)`, dias de São Paulo):
+    - NFs emitidas automaticamente e NFs anexadas à mão;
+    - decisões por tipo;
+    - falhas por motivo;
+    - tempos médios recebimento→NF, NF→decisão e decisão→tratativa.
+- [ ] `/admin/devolucoes`: filtro `forever=<flow_stage>` em `lib/admin-returns-filters.ts`,
+  com chip removível; cada número do bloco leva para a lista filtrada. O filtro
+  `deadline=…` passa a excluir o fluxo Forever.
+- [ ] Relatórios XLSX (`lib/reports/returns-report.ts`): "Decidido por: Operador (Logvale)".
+  Na aba Resumo, decisões por operador separadas das decisões do cliente e das automáticas.
+
+### Fase G — Testes e documentação
+- [ ] Vitest:
+  - `lib/forever-flow.ts`: rótulos e regras de decisão da seção 4;
+  - `planNextStep`: carência de 10 min a partir da chave;
+  - `decideForeverReturnAction`: papel, estágio, XML obrigatório/opcional, `decided_by_type`;
+  - `retryForeverInvoiceAction`;
+  - `submitDecisionAction` recusando o fluxo Forever;
+  - bloqueio de edição depois da emissão;
+  - `mapAdminDashboard` e o novo mapper.
+- [ ] SQL validado no Postgres local (Fase A).
+- [ ] Teste ponta a ponta do worker contra Postgres + ERP falso (o harness de 03/12),
+  repetido com a view e com `millenium_settings`.
+- [ ] `tsc`, `lint`, `build` e testes completos.
+- [ ] Docs:
+  - `docs/MILLENIUM.md`: configuração no banco, carência de 10 min, fila pela view, seção "Na decisão" reescrita;
+  - `docs/JOBS.md`: o job de 72h e o aviso de 48h ignoram o fluxo Forever;
+  - `.env.example`: remover `MILLENIUM_*`;
+  - `CLAUDE.md` local, no merge;
+  - manual: texto da seção Forever (os prints ficam com você).
+
+## 6. Go-live (atualiza a Fase 3 de `docs/MILLENIUM.md`)
+
+1. **Relay**: atualizar o `relay.js` no Lightsail (`sudo ./setup.sh relay.logvalebr.com.br`)
+   e conferir com `./consulta.sh <chave sem devolução>` que o ERP responde 2xx sem XML.
+2. **Banco**: `supabase db push` (028–030), com `millenium_settings.active = false`. Faz isso
+   **antes** do merge: o app passa a ler `returns_forever`.
+3. **Secrets**: só `MILLENIUM_RELAY_URL`, `MILLENIUM_RELAY_TOKEN` e `MILLENIUM_BASIC_AUTH`.
+   Deploy da function + cron `*/10`.
+4. **Merge** na `main`, que faz o deploy na Vercel. Com `active = false` nada muda para ninguém.
+5. **Ensaio** (sem efeito):
+   - `MILLENIUM_DRY_RUN=1` e `settings.since` = uma data recente, com `active` ainda `false`;
+   - chamar a function à mão por 1–2 dias e conferir nos logs o que ela EMITIRIA ou GRAVARIA.
+6. **Avisar o cliente** da mudança: a partir da virada, a Logvale decide as devoluções Forever.
+7. **Piloto**:
+   - sem `DRY_RUN`; `since = now()`, `pilot_rvs = '{RV…}'` e `active = true`;
+   - a partir daqui **todas** as devoluções Forever novas são decididas pelo operador. Só as do piloto têm NF automática; as outras ficam em "Sem NF automática — fora do piloto" e o operador anexa o XML do robô antigo;
+   - a chave do piloto **não pode** estar na planilha do robô.
+
+   Conferir:
+   - log `[millenium]`;
+   - XML no bucket e colunas preenchidas;
+   - estágios na aba Forever e na tela do cliente;
+   - decisão sem anexo;
+   - download `<RV>-nf-devolucao.xml`.
+8. **Liberar para todas**: `pilot_rvs = '{}'`.
+9. **Desligar o robô antigo** e revogar os links públicos do Drive.
+
+## 7. Riscos e pontos de atenção
+
+- **Efeito fiscal**: continua no máximo uma emissão por chave. As salvaguardas da integração não mudam.
+- **View sem `security_invoker`** vazaria dados entre clientes: é obrigatório e está coberto no teste SQL.
+- **Integração parada** não consome tentativas: é o aviso por `millenium_runs` que torna isso visível.
+- **Piloto**: durante o piloto o operador decide **todas** as devoluções Forever novas, inclusive as sem NF automática. A equipe precisa saber anexar o XML do robô nesse período.
+- **Troca de depositante para Forever** numa devolução já recebida, com `received_at >= since`: ela passa ao fluxo Forever. Se tiver chave, a carência de 10 min começa na edição.
+- **Pendências com a TI da Forever** (sem mudança): idempotência do `DEVOLUCAOINTEGRAL`, tempo de emissão, devolução parcial, HTTPS.
