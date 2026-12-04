@@ -1,9 +1,8 @@
 # Plano — Fluxo Forever (operador decide, NF de devolução automática)
 
-> Status: **plano aprovado para implementação** (2026-12-03). Branch
+> Status: **implementado** (Fases A–G, 2026-12-03/04); falta o go-live (seção 6). Branch
 > `feat/millenium-nf-devolucao`. Nada entra na `main` sem pedido explícito.
-> Complementa `docs/MILLENIUM.md` (a integração com o ERP), que será
-> atualizado ao final.
+> Complementa `docs/MILLENIUM.md` (a integração com o ERP), já atualizado com o fluxo.
 
 ## 1. Resumo
 
@@ -335,25 +334,34 @@ das duas RPCs, action do bloco, "Quem decidiu" no XLSX, exclusão do Forever na 
 Minhas Devoluções), 99 cenários SQL, `tsc`, `lint` e `build` ok. Sem mudança de SQL. Tela não
 aberta no navegador.
 
-### Fase G — Testes e documentação
-- [ ] Vitest:
+### Fase G — Testes e documentação ✅
+- [x] Vitest — escritos junto com cada fase (B–F):
   - `lib/forever-flow.ts`: rótulos e regras de decisão da seção 4;
-  - `planNextStep`: carência de 10 min a partir da chave;
+  - `planNextStep`: carência a partir do `emission_at` da view;
   - `decideForeverReturnAction`: papel, estágio, XML obrigatório/opcional, `decided_by_type`;
   - `retryForeverInvoiceAction`;
   - `submitDecisionAction` recusando o fluxo Forever;
   - bloqueio de edição depois da emissão;
-  - `mapAdminDashboard` e o novo mapper.
-- [ ] SQL validado no Postgres local (Fase A).
-- [ ] Teste ponta a ponta do worker contra Postgres + ERP falso (o harness de 03/12),
-  repetido com a view e com `millenium_settings`.
-- [ ] `tsc`, `lint`, `build` e testes completos.
-- [ ] Docs:
-  - `docs/MILLENIUM.md`: configuração no banco, carência de 10 min, fila pela view, seção "Na decisão" reescrita;
+  - `mapAdminDashboard` e `mapForeverDashboard`.
+- [x] SQL validado no Postgres local: harness com 99 cenários (Fases A e C).
+- [x] Teste ponta a ponta do worker contra PostgREST + Postgres + relay real + ERP falso,
+  com a view e com `millenium_settings` (Fase B), repetido no fim da Fase G (2026-12-04): 40 verificações, passou em duas execuções
+  seguidas; harness SQL de novo com os 99 cenários.
+- [x] `tsc`, `lint` e testes completos (688) no fim da Fase G; `build` ok na Fase F (só docs depois).
+- [x] Docs:
+  - `docs/MILLENIUM.md` reescrito: contexto e decisões do fluxo Forever, componentes 028–030,
+    `millenium_settings`, estágios e fila pela view, carência de 10 min (GET já na carência),
+    emissão por `millenium_claim_issue`, "Quem decide" no lugar de "Na decisão", edição travada,
+    saúde da integração, secrets (só os do relay + `DRY_RUN`) e go-live com os passos da seção 6.
+    As seções de infraestrutura (IP fixo, arquitetura, API, endpoint, relay, runbook, pendências
+    com a TI) e o texto do `DFeReferenciado` da outra sessão ficaram como estavam;
   - `docs/JOBS.md`: o job de 72h e o aviso de 48h ignoram o fluxo Forever;
-  - `.env.example`: remover `MILLENIUM_*`;
-  - `CLAUDE.md` local, no merge;
-  - manual: texto da seção Forever (os prints ficam com você).
+  - `.env.example`: `MILLENIUM_*` já tinham saído na Fase B (só um comentário apontando para a tabela);
+  - `CLAUDE.md` local, no merge: texto pronto na seção 8 abaixo;
+  - manual: rascunho em `docs/MANUAL-FOREVER.md`, com os trechos HTML para colar no go-live
+    (capturas 20–23 a tirar). Fica fora do manual público até lá porque ele vai ao ar no merge.
+- [x] Risco novo documentado: desligar (`active = false`) com devoluções no fluxo as devolve ao
+  cliente com as 72h contadas do recebimento — o job pode auto-decidir as mais antigas.
 
 ## 6. Go-live (atualiza a Fase 3 de `docs/MILLENIUM.md`)
 
@@ -389,4 +397,47 @@ aberta no navegador.
 - **Integração parada** não consome tentativas: é o aviso por `millenium_runs` que torna isso visível.
 - **Piloto**: durante o piloto o operador decide **todas** as devoluções Forever novas, inclusive as sem NF automática. A equipe precisa saber anexar o XML do robô nesse período.
 - **Troca de depositante para Forever** numa devolução já recebida, com `received_at >= since`: ela passa ao fluxo Forever. Se tiver chave, a carência de 10 min começa na edição.
+- **Desligar com devoluções no fluxo** (`active = false`): elas voltam ao cliente com as 72h contadas do recebimento, e o job pode auto-decidir as mais antigas (e o aviso de 48h disparar) logo em seguida. Desligar com a aba Forever vazia, ou avisar o cliente antes.
 - **Pendências com a TI da Forever** (sem mudança): idempotência do `DEVOLUCAOINTEGRAL`, tempo de emissão, devolução parcial, HTTPS.
+
+## 8. Texto para o `CLAUDE.md` (aplicar no merge)
+
+O `CLAUDE.md` não é versionado neste worktree: no merge, aplicar no `CLAUDE.md`
+local os trechos abaixo (em inglês, como o resto do arquivo).
+
+**Route Groups and Roles** — no item `app/(operator)/operador/`, depois de "Tratativas (…)":
+
+> + the **Forever** tab (`/operador/forever`, only while `millenium_settings.active`), where the operator decides the Forever returns once the automatic return NF is ready — see *Forever flow* below
+
+No item `app/(client)/cliente/`, ao fim:
+
+> Forever-flow returns show their stage badge instead of the decision buttons (the client only follows them).
+
+No item `app/(manager)/admin/`, na lista de filtros de `/admin/devolucoes`:
+
+> `forever=<flow_stage>|awaiting|all` (reads the `returns_forever` view)
+
+**Business Logic** — novo parágrafo depois de *Multiple CNPJs per depositor*:
+
+> **Forever flow + Millenium return NF (migrations `028`–`030`, `docs/MILLENIUM.md`):** for the Forever depositor, returns received from the switch-over date on are decided by the **operator**, not the client, and their return NF is issued/fetched automatically from the depositor's ERP (Millenium) by the `millenium-return-invoice` Edge Function. Config lives only in the single-row table `millenium_settings` (`active`, `depositor_id`, `since`, `grace_minutes` = 10, `max_attempts` = 18, `pilot_rvs`) — no app env var; `is_forever_flow(depositor_id, received_at)` (active + depositor + `received_at >= since`) is the rule used by RLS, the 72h job, the 48h view, the dashboards and the app (`foreverDepositorFor`, `notForeverFlowFilter` in `lib/forever-flow.ts`). The stage is never stored: the `security_invoker` views `returns_millenium` (integration scope, on or off — the worker queue) and `returns_forever` (= in flow; what the app reads) compute `nf_stage` (`nf_ok` / `sem_automacao` + `nf_reason` / `falha` / `carencia` / `buscando`) and `flow_stage` (adds `nf_pronta` / `decidida` / `concluida`). Every key gets a 10-min grace period (`return_invoice_grace_from`, restarted by the `returns_millenium_tracking` trigger when key/depositor/item count/mismatch change before emission); the worker GETs the ERP even during grace, and only after it POSTs `DEVOLUCAOINTEGRAL` — at most once per key (fiscal effect): `millenium_claim_issue` RPC + unique index on `return_invoice_requested_key`, never retroactive (`since`). Caixa vazia / Produto não corresponde / no key / outside the pilot are `sem_automacao`. The operator decides at `/operador/forever` (`decideForeverReturnAction`, `decided_by_type = 'operator'`, label "Operador (Logvale)"; Estoque/Tratativa/Retirada only; XML rule per stage in `foreverXmlRule`: none when `nf_ok`, required for Estoque/Retirada on `falha` / no key / pilot, optional otherwise; blocked during grace/fetch) and can "Tentar de novo" on `falha` (`retryForeverInvoiceAction`, logged in `return_edits`). The client only sees the stage (`CLIENT_STAGE_LABELS`); `submitDecisionAction` and the `clients decide their returns` policy refuse Forever returns. Once `return_invoice_requested_at` is set, `updateReturnAction` refuses changing identifier/key, depositor, item count and the empty/mismatch states (`emissionLockedChanges`); moving a return into the flow never asks about the 72h deadline. Each worker run writes `millenium_runs`; `millenium_health()` (`never`/`stale` > 30 min/`failing`/`ok`) drives the "integration stopped" alert on the Forever tab and the admin dashboard, whose "Fluxo Forever" block comes from the RPC `get_forever_dashboard` (`mapForeverDashboard`, `lib/admin-dashboard/forever.ts`). "Aguardando cliente", the deadline filters and the "Todas aguardando decisão" scope exclude the flow. Turning `active` off sends in-flow returns back to the client **with the 72h deadline counted from `received_at`**.
+
+**Integrations** — novo item:
+
+> - **Millenium ERP (Forever)** (`supabase/functions/millenium-return-invoice/`, pure helpers in `supabase/functions/_shared/millenium.ts`): the ERP only accepts an allowlisted IP, so calls go through a thin relay on an AWS Lightsail static IP (`infra/millenium-relay/`, Caddy + Node). Secrets only in Supabase: `MILLENIUM_RELAY_URL`, `MILLENIUM_RELAY_TOKEN`, `MILLENIUM_BASIC_AUTH` (the ERP credential never goes in any file) + optional `MILLENIUM_DRY_RUN=1` (GET-only rehearsal, runs even with `active = false`).
+
+**Background Jobs** — no item das Edge Functions:
+
+> `supabase/functions/millenium-return-invoice/` (every 10 min, pg_cron; `{"disabled":true}` while `millenium_settings.active = false`). The 72h auto-decision and the 48h warning skip the Forever flow (`030`).
+
+**Key Database Tables** — ao fim da lista de migrations:
+
+> the Millenium columns on `returns` (`return_invoice_requested_at/_key`, `_fetch_attempts`, `_last_checked_at`, `_last_error`, `_grace_from`, `_saved_at`), `millenium_settings`, `millenium_runs` + `millenium_health()` in `028_millenium_return_invoice.sql`; `decision_source` `'operator'` in `029`; the `returns_millenium` / `returns_forever` views, `is_forever_flow()`, `millenium_claim_issue()` and `get_forever_dashboard` in `030_forever_flow.sql`.
+
+**Testing Setup** — nova frase:
+
+> `supabase/harness/` runs every migration on a throwaway Postgres 16 in Docker (`run.sh`, SQL scenarios incl. RLS) and an end-to-end test of the Millenium worker against PostgREST + the real relay + a fake ERP (`worker/e2e.mjs`) — see its README.
+
+**Project Docs** — novos itens:
+
+> - `docs/MILLENIUM.md` — Millenium ERP integration + Forever flow (relay, queue, emission safeguards, go-live)
+> - `docs/PLANO-FLUXO-FOREVER.md` — Forever flow plan and phase log

@@ -15,9 +15,11 @@
 
 Definido em `supabase/migrations/000_schema.sql` e criado automaticamente pelo `supabase db push`. Roda diretamente em SQL — nenhuma edge function necessária.
 
-Lógica: atualiza returns com `status = 'awaiting_decision'` e `received_at < now() - 72h` para `decided` com `decision = 'store_for_handling'` e `decided_by_type = 'auto'`.
+Lógica: atualiza returns com `status = 'awaiting_decision'` e `coalesce(decision_deadline_from, received_at) < now() - 72h` para `decided` com `decision = 'store_for_handling'` e `decided_by_type = 'auto'`.
 
 Exceção (migration `020`): devoluções de depositantes com `depositors.no_decision_deadline = true` (hoje só a Blackskull) nunca são auto-decididas nem recebem o aviso de 48h — não há prazo.
+
+Exceção (migration `030`, fluxo Forever): devoluções em que `is_forever_flow(depositor_id, received_at)` é verdadeiro — integração ligada em `millenium_settings`, depositante Forever e recebidas a partir da virada (`since`) — também ficam fora do job de 72h e da view `returns_needing_warning` (aviso de 48h): quem decide é o operador, depois que a NF de devolução fica pronta (`/operador/forever`). As recebidas antes da virada seguem no fluxo do cliente, com prazo.
 
 ---
 
