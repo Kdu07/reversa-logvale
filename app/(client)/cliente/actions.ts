@@ -8,6 +8,7 @@ import { env } from '@/lib/env'
 import { isSuperUser } from '@/lib/auth/super'
 import { buildSignedUrlMap } from '@/lib/supabase/storage'
 import { DECISION_LABELS, isReshipDepositor } from '@/lib/decisions'
+import { invoiceNumberLikePatterns } from '@/lib/access-key'
 import { readReturnInvoiceKey, resolveReturnInvoiceKeys } from '@/lib/return-invoice-key'
 import {
   DECIDED_BY_LABELS, IDENTIFIER_TYPE_LABELS, formatDate, originNfLabel, returnNfLabel,
@@ -59,6 +60,8 @@ export interface GetReturnsFilters {
   from?:        string
   to?:          string
   page?:        number
+  /** Nº da NF de origem (nNF da chave de acesso) — só na tela de pendentes. */
+  invoiceNumber?: string
 }
 
 export interface DepositorOption {
@@ -121,6 +124,13 @@ export async function getClientReturnsAction(
     if (filters.depositorId) query = query.eq('depositor_id', filters.depositorId)
     if (filters.from)        query = query.gte('received_at', filters.from)
     if (filters.to)          query = query.lte('received_at', filters.to)
+    if (filters.invoiceNumber) {
+      const patterns = invoiceNumberLikePatterns(filters.invoiceNumber)
+      // Número inválido não casa com nada (em vez de ignorar o filtro em silêncio)
+      query = patterns.length > 0
+        ? query.or(patterns.map((p) => `access_key.like.${p}`).join(','))
+        : query.eq('id', '00000000-0000-0000-0000-000000000000')
+    }
 
     const superUser = isSuperUser(user)
     const [

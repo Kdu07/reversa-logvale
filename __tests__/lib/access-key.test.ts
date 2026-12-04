@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   normalizeAccessKey, accessKeyCheckDigit, isValidAccessKey, accessKeyEmitterCnpj,
-  accessKeyInvoiceNumber,
+  accessKeyInvoiceNumber, invoiceNumberLikePatterns,
 } from '@/lib/access-key'
 
 // Exemplo do Manual de Orientação do Contribuinte (SEFAZ) — DV 5
@@ -60,5 +60,43 @@ describe('accessKeyInvoiceNumber', () => {
     expect(accessKeyInvoiceNumber(undefined)).toBeNull()
     expect(accessKeyInvoiceNumber('')).toBeNull()
     expect(accessKeyInvoiceNumber(MANUAL_KEY.slice(0, 43))).toBeNull()
+  })
+})
+
+describe('invoiceNumberLikePatterns', () => {
+  const matches = (input: string, key: string) =>
+    invoiceNumberLikePatterns(input).some((p) =>
+      new RegExp('^' + p.replace(/_/g, '.').replace(/%/g, '.*') + '$').test(key))
+
+  it('casa o número completo, com ou sem zeros à esquerda e pontuação', () => {
+    for (const input of ['12345', '000012345', '12.345', ' 12345 ']) {
+      expect(matches(input, ACME_KEY)).toBe(true)
+      expect(matches(input, MANUAL_KEY)).toBe(false)
+    }
+    expect(matches('780', MANUAL_KEY)).toBe(true)
+  })
+
+  it('casa um trecho do número (início, meio ou fim)', () => {
+    for (const input of ['1', '123', '234', '345', '5']) expect(matches(input, ACME_KEY)).toBe(true)
+    expect(matches('78', MANUAL_KEY)).toBe(true)
+  })
+
+  it('não casa trechos fora do nNF nem números que ele não contém', () => {
+    expect(matches('135', ACME_KEY)).toBe(false)
+    expect(matches('5123', ACME_KEY)).toBe(false)     // série + nNF
+    expect(matches('123451', ACME_KEY)).toBe(false)   // nNF + tpEmis
+    expect(matches('12345678', ACME_KEY)).toBe(false) // está no CNPJ, não no nNF
+  })
+
+  it('um padrão por posição, cada um com 35 caracteres', () => {
+    const patterns = invoiceNumberLikePatterns('123')
+    expect(patterns).toHaveLength(7)
+    for (const p of patterns) expect(p).toHaveLength(35)
+    expect(invoiceNumberLikePatterns('123456789')).toHaveLength(1)
+  })
+
+  it('devolve lista vazia sem número válido', () => {
+    for (const input of ['', 'abc', '000', '1234567890']) expect(invoiceNumberLikePatterns(input)).toEqual([])
+    expect(invoiceNumberLikePatterns(null)).toEqual([])
   })
 })

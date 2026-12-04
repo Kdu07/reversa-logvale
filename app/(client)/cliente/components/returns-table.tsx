@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -16,7 +16,7 @@ import { CopyButton } from '@/components/shared/copy-button'
 import { ItemConditionBadge } from '@/components/shared/item-condition-badge'
 import { formatDate, xmlDownloadName, reshipLabelDownloadName, reshipDanfeDownloadName } from '@/lib/format'
 import { InvoiceNumberCell } from '@/components/shared/invoice-number-cell'
-import { Inbox, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Inbox, ChevronLeft, ChevronRight, Search } from 'lucide-react'
 import type { ReturnRow, DepositorOption } from '../actions'
 import type { ReturnDecision, IdentifierType } from '@/types'
 
@@ -28,6 +28,8 @@ interface ReturnsTableProps {
   currentDepositor: string
   currentFrom:      string
   currentTo:        string
+  /** Busca por Nº NF Origem — passada só pela tela de pendentes (sem ela o campo some). */
+  currentInvoiceNumber?: string
   mode:             'pending' | 'history'
 }
 
@@ -108,9 +110,18 @@ export function ReturnsTable({
   currentDepositor,
   currentFrom,
   currentTo,
+  currentInvoiceNumber,
   mode,
 }: ReturnsTableProps) {
   const router = useRouter()
+  const searchEnabled = currentInvoiceNumber !== undefined
+  const [nfQuery, setNfQuery] = useState(currentInvoiceNumber ?? '')
+  // Mantém o campo em sincronia ao navegar (voltar/limpar filtros)
+  const [lastNf, setLastNf] = useState(currentInvoiceNumber)
+  if (lastNf !== currentInvoiceNumber) {
+    setLastNf(currentInvoiceNumber)
+    setNfQuery(currentInvoiceNumber ?? '')
+  }
   const [selectedDecision, setSelectedDecision] = useState<{ row: ReturnRow; decision: ReturnDecision } | null>(null)
   const [gallery, setGallery] = useState<{ urls: string[]; index: number; prefix?: string } | null>(null)
 
@@ -118,10 +129,11 @@ export function ReturnsTable({
 
   function buildUrl(overrides: Record<string, string | number>) {
     const params  = new URLSearchParams()
-    const merged  = { depositorId: currentDepositor, from: currentFrom, to: currentTo, page: currentPage, ...overrides }
+    const merged  = { depositorId: currentDepositor, from: currentFrom, to: currentTo, nf: currentInvoiceNumber ?? '', page: currentPage, ...overrides }
     if (merged.depositorId)          params.set('depositorId', String(merged.depositorId))
     if (merged.from)                 params.set('from',        String(merged.from))
     if (merged.to)                   params.set('to',          String(merged.to))
+    if (merged.nf)                   params.set('nf',          String(merged.nf))
     if (Number(merged.page) > 1)     params.set('page',        String(merged.page))
     const qs = params.toString()
     return qs ? `?${qs}` : ''
@@ -131,7 +143,12 @@ export function ReturnsTable({
     router.push(buildUrl({ [key]: value, page: 1 }))
   }
 
-  const hasFilters = currentDepositor || currentFrom || currentTo
+  function submitNfSearch(e: FormEvent) {
+    e.preventDefault()
+    applyFilter('nf', nfQuery.replace(/\D/g, ''))
+  }
+
+  const hasFilters = currentDepositor || currentFrom || currentTo || currentInvoiceNumber
 
   return (
     <div className="space-y-4">
@@ -144,6 +161,27 @@ export function ReturnsTable({
 
       {/* Filtros */}
       <div className="flex flex-wrap items-end gap-3">
+        {searchEnabled && (
+          <form onSubmit={submitNfSearch} className="flex flex-col gap-1" role="search">
+            <label htmlFor="nf-search" className="text-xs font-medium text-muted-foreground">Nº NF Origem</label>
+            <div className="flex items-center gap-1.5">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <input
+                  id="nf-search"
+                  type="search"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  placeholder="Ex.: 12345"
+                  value={nfQuery}
+                  onChange={(e) => setNfQuery(e.target.value)}
+                  className="h-9 w-44 rounded-md border border-input bg-background pl-8 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                />
+              </div>
+              <Button type="submit" variant="outline" size="sm" className="h-9">Buscar</Button>
+            </div>
+          </form>
+        )}
         {depositors.length > 1 && (
           <div className="flex flex-col gap-1">
             <label className="text-xs font-medium text-muted-foreground">Depositante</label>
@@ -191,8 +229,12 @@ export function ReturnsTable({
       {rows.length === 0 ? (
         <EmptyState
           icon={Inbox}
-          title={mode === 'pending' ? 'Nenhuma devolução pendente' : 'Nenhuma decisão registrada'}
-          description={mode === 'pending'
+          title={currentInvoiceNumber
+            ? `Nenhuma devolução pendente com Nº NF Origem contendo ${currentInvoiceNumber}`
+            : mode === 'pending' ? 'Nenhuma devolução pendente' : 'Nenhuma decisão registrada'}
+          description={currentInvoiceNumber
+            ? 'Confira o número ou limpe a busca. Devoluções recebidas sem chave de acesso não têm Nº NF Origem até a chave ser informada.'
+            : mode === 'pending'
             ? 'Quando houver devoluções aguardando sua decisão, elas aparecerão aqui.'
             : 'O histórico de decisões aparecerá aqui.'}
         />

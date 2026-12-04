@@ -10,6 +10,7 @@ interface SearchParams {
   depositorId?: string
   from?:        string
   to?:          string
+  nf?:          string
 }
 
 export default async function ClientHomePage({
@@ -21,8 +22,9 @@ export default async function ClientHomePage({
   const depositorId = searchParams.depositorId ?? ''
   const from        = searchParams.from ?? ''
   const to          = searchParams.to ?? ''
+  const nf          = (searchParams.nf ?? '').trim()
 
-  const result = await getClientReturnsAction({ page, depositorId: depositorId || undefined, from: from || undefined, to: to || undefined })
+  const result = await getClientReturnsAction({ page, depositorId: depositorId || undefined, from: from || undefined, to: to || undefined, invoiceNumber: nf || undefined })
 
   return (
     <div className="space-y-6">
@@ -52,6 +54,7 @@ export default async function ClientHomePage({
           currentDepositor={depositorId}
           currentFrom={from}
           currentTo={to}
+          currentInvoiceNumber={nf}
           mode="pending"
         />
       )}

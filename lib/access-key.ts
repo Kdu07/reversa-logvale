@@ -43,3 +43,20 @@ export function accessKeyInvoiceNumber(key: string | null | undefined): string |
   if (!key || !/^\d{44}$/.test(key)) return null
   return String(parseInt(key.slice(25, 34), 10))
 }
+
+/**
+ * Padrões SQL `LIKE` (um por posição possível) que casam as chaves de acesso
+ * cujo nNF (posições 26–34, sem os zeros à esquerda) **contém** o número
+ * digitado — "234" acha a NF 12345; "000780" e "7.80" valem como "780".
+ * Lista vazia quando o texto não tem um número de NF válido (vazio, zero ou > 9 dígitos).
+ */
+export function invoiceNumberLikePatterns(input: string | null | undefined): string[] {
+  const digits = normalizeAccessKey(input ?? '').replace(/^0+/, '')
+  if (!digits || digits.length > 9) return []
+  const patterns: string[] = []
+  for (let offset = 0; offset + digits.length <= 9; offset++) {
+    const after = 9 - offset - digits.length
+    patterns.push(`${'_'.repeat(25 + offset)}${digits}${'_'.repeat(after)}%`)
+  }
+  return patterns
+}
