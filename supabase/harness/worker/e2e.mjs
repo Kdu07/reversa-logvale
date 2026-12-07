@@ -102,6 +102,10 @@ const erpServer = http.createServer(async (req, res) => {
   }
   if (req.method === 'POST' && req.url.endsWith('DEVOLUCAOINTEGRAL')) {
     erp.posts.set(key, (erp.posts.get(key) ?? 0) + 1)
+    // 'sac_race': o SAC pediu a NFd à mão entre a consulta e o POST — o ERP
+    // recusa com 400 e a NF já existe. 'post400': 400 sem NF nenhuma.
+    if (mode === 'sac_race') { erp.emitted.add(key); return json(400, { erro: 'já existe devolução' }) }
+    if (mode === 'post400') return json(400, { erro: 'não processado' })
     erp.pending.add(key)
     if (mode === 'post_hang') return // chegou, mas nunca responde
     return json(200, { ok: true })
@@ -339,6 +343,22 @@ async function main() {
   x = row('RV-REKEY2')
   check('tentativa da chave antiga não é contada', [x.attempts, x.err], [0, null])
   erp.rekey.clear()
+
+  console.log('\n— emissão recusada com 400 (a NF de devolução já existe)')
+  erp.mode.set(k(120), 'sac_race')
+  erp.mode.set(k(121), 'post400')
+  insertReturn('RV-SAC', F, '1 hour', k(120))
+  insertReturn('RV-400', F, '1 hour', k(121))
+  await live()
+  x = row('RV-SAC')
+  check('SAC emitiu no meio: XML gravado na mesma run, 1 POST', [x.stage, x.requested, x.err, posts(k(120))], ['nf_pronta', true, null, 1])
+  x = row('RV-400')
+  check('400 sem NF: trava mantida + aviso de "já existe"', [x.requested, x.xml, x.attempts, x.err, posts(k(121))],
+    [true, null, 0, 'o ERP informou que a NF de devolução já existe; buscando o XML', 1])
+  await live()
+  x = row('RV-400')
+  check('run seguinte: só consulta, conta tentativa e mantém o aviso', [x.attempts, x.err, posts(k(121))],
+    [1, 'o ERP informou que a NF de devolução já existe; buscando o XML', 1])
 
   console.log('\n— POST chega e o ERP não responde')
   insertReturn('RV-HANG', F, '1 hour', k(109))

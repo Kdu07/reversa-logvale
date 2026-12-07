@@ -37,6 +37,7 @@ import {
   interpretConsulta,
   interpretIssuance,
   isServiceRoleRequest,
+  issuanceFollowUp,
   milleniumInvoicePath,
   planNextStep,
   shortReason,
@@ -231,8 +232,23 @@ async function processQueue(): Promise<RunResult> {
             break rows
           }
           const outcome = await issueOnce(relay, r)
-          if (outcome === 'requested') {
+          if (outcome === 'requested' || outcome === 'already_issued') {
             stats.requested++
+            // 400 = a NF de devolução já existe (o SAC a pediu nesse meio-tempo):
+            // consulta de novo agora, sem esperar a próxima run
+            if (outcome === 'already_issued' && hasBudget()) {
+              const again = await callRelay(relay, 'GET', MILLENIUM_PATHS.consultaXmlDev, r.access_key)
+              const verdict2 = interpretConsulta(again.outcome, again.body, r.access_key)
+              if (verdict2.kind === 'abort') {
+                stopped = verdict2.reason
+                aborted = true
+                break rows
+              }
+              if (verdict2.kind === 'found') {
+                await persistXml(r, verdict2.xml, verdict2.meta)
+                stats.fetched++
+              }
+            }
           } else if (outcome === 'taken') {
             await registerAttempt(r, 'a chave já teve a emissão pedida por outra devolução')
             stats.waiting++
@@ -359,6 +375,8 @@ async function callRelay(
 /**
  * Trava a devolução e dispara a emissão. Retorna:
  *   'requested' — o ERP recebeu o POST;
+ *   'already_issued' — o ERP respondeu 400: a NF de devolução já existe (a
+ *                 trava fica e o XML é consultado);
  *   'taken'     — outra devolução com a mesma chave já pediu a emissão;
  *   'skipped'   — a trava recusou: a devolução mudou durante a run (chave,
  *                 carência reiniciada, saiu da fila) ou outra execução travou;
@@ -367,7 +385,7 @@ async function callRelay(
 async function issueOnce(
   cfg: MilleniumRelayConfig,
   r: PendingReturn,
-): Promise<'requested' | 'taken' | 'skipped' | { stop: string }> {
+): Promise<'requested' | 'already_issued' | 'taken' | 'skipped' | { stop: string }> {
   // 1. TRAVA antes do POST, conferida no banco contra a regra da view
   const { data: claimed, error: claimErr } = await supabase.rpc('millenium_claim_issue', {
     p_return_id:  r.id,
@@ -396,12 +414,11 @@ async function issueOnce(
     return { stop: verdict.reason }
   }
   console.log(`[millenium] ${r.rv}: emissão pedida — ERP respondeu ${verdict.status}: ${snippet(post.raw)}`)
-  // Status de erro fica como motivo (as esperas seguintes o preservam)
-  await markChecked(
-    r,
-    verdict.status >= 200 && verdict.status < 300 ? null : `o ERP respondeu ${verdict.status} ao pedido de emissão`,
-  )
-  return 'requested'
+  // Motivo (as esperas seguintes o preservam): nada no 2xx, "já existe" no
+  // 400, o status nos demais
+  const followUp = issuanceFollowUp(verdict.status)
+  await markChecked(r, followUp.reason)
+  return followUp.consultNow ? 'already_issued' : 'requested'
 }
 
 async function releaseClaim(r: PendingReturn): Promise<void> {

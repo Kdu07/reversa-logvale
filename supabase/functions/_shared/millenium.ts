@@ -357,6 +357,29 @@ export type IssuanceVerdict =
   /** Pode ter chegado: a trava fica e a emissão nunca é repetida. */
   | { kind: 'unknown'; reason: string }
 
+/**
+ * Status com que o ERP recusa o DEVOLUCAOINTEGRAL quando a NF de saída JÁ tem
+ * NF de devolução (TI da Forever, 2026-12-07: a API nunca emite duas NFd para
+ * a mesma NF de saída; "dá 400 e você pula para a consulta do XML"). Acontece
+ * quando o SAC pediu a emissão à mão entre a nossa consulta e o nosso POST.
+ */
+export const ALREADY_ISSUED_STATUS = 400
+
+/** Motivo mostrado quando o ERP respondeu que a NF de devolução já existe. */
+export const ALREADY_ISSUED_REASON = 'o ERP informou que a NF de devolução já existe; buscando o XML'
+
+/**
+ * O que gravar como motivo depois que o ERP RESPONDEU ao pedido de emissão
+ * (`delivered`): null quando aceitou (2xx); o aviso de "já existe" no 400; o
+ * status nos demais. `consultNow` = vale consultar o XML na mesma run — só no
+ * 400, em que a NF já está autorizada; depois de um 2xx ela ainda vai à Sefaz.
+ */
+export function issuanceFollowUp(status: number): { reason: string | null; consultNow: boolean } {
+  if (status >= 200 && status < 300) return { reason: null, consultNow: false }
+  if (status === ALREADY_ISSUED_STATUS) return { reason: ALREADY_ISSUED_REASON, consultNow: true }
+  return { reason: `o ERP respondeu ${status} ao pedido de emissão`, consultNow: false }
+}
+
 export function interpretIssuance(outcome: RelayOutcome): IssuanceVerdict {
   if (outcome.kind !== 'response') return outcome
   if (outcome.status === 401 || outcome.status === 403) {

@@ -8,8 +8,10 @@ import {
   extractInvoiceMeta,
   extractXmlCandidates,
   interpretConsulta,
+  ALREADY_ISSUED_REASON,
   interpretIssuance,
   isMilleniumInvoicePath,
+  issuanceFollowUp,
   isServiceRoleRequest,
   milleniumInvoicePath,
   parseConsultaResponse,
@@ -138,6 +140,11 @@ describe('parseConsultaResponse', () => {
   it('found: NF que referencia a chave só nos itens (formato real do ERP Forever)', () => {
     const xml = nfeProc({ itemRefs: [ORIGIN_KEY, ORIGIN_KEY] })
     expect(parseConsultaResponse({ 'odata.count': 1, value: [{ xml }] }, ORIGIN_KEY)).toMatchObject({ kind: 'found', xml })
+  })
+
+  it('absent: a resposta real do ERP para chave sem NFd (count 1 com xml null, 2026-12-07)', () => {
+    // Se isto deixar de ser "absent", o worker nunca mais emite — nem avisa
+    expect(parseConsultaResponse({ 'odata.count': 1, value: [{ xml: null }] }, ORIGIN_KEY)).toEqual({ kind: 'absent' })
   })
 
   it('invalid: itens que referenciam outra NF', () => {
@@ -295,6 +302,22 @@ describe('shortReason', () => {
     const r = shortReason('x'.repeat(250))
     expect(r).toHaveLength(200)
     expect(r.endsWith('…')).toBe(true)
+  })
+})
+
+describe('issuanceFollowUp', () => {
+  it('2xx: emissão aceita, sem motivo; espera a próxima run (a NF ainda vai à Sefaz)', () => {
+    expect(issuanceFollowUp(200)).toEqual({ reason: null, consultNow: false })
+    expect(issuanceFollowUp(202)).toEqual({ reason: null, consultNow: false })
+  })
+
+  it('400: a NF de devolução já existe — consulta o XML na hora', () => {
+    expect(issuanceFollowUp(400)).toEqual({ reason: ALREADY_ISSUED_REASON, consultNow: true })
+  })
+
+  it('outros status ficam como motivo e esperam a próxima run', () => {
+    expect(issuanceFollowUp(500)).toEqual({ reason: 'o ERP respondeu 500 ao pedido de emissão', consultNow: false })
+    expect(issuanceFollowUp(422)).toEqual({ reason: 'o ERP respondeu 422 ao pedido de emissão', consultNow: false })
   })
 })
 

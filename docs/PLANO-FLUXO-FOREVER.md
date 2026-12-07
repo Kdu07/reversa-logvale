@@ -173,7 +173,8 @@ Todos passam, e 028–030 podem ser reaplicadas sem erro.
 - [x] Cada consulta grava `last_checked_at` e, quando há problema, `last_error` (motivo curto,
   `shortReason`, nunca trecho da resposta do ERP). Gravou o XML → `last_error = null`.
   Em espera depois do POST, o motivo do ERP (ex.: "o ERP respondeu 500 ao pedido de emissão")
-  não é apagado pelo "aguardando o XML".
+  não é apagado pelo "aguardando o XML". O **400** quer dizer que a NFd já existe (TI, 2026-12-07):
+  motivo "o ERP informou que a NF de devolução já existe; buscando o XML" e nova consulta na mesma run.
 - [x] Cada run grava uma linha em `millenium_runs`: `http_status` (200 ok, 503 interrompida por
   relay/ERP/tempo, 500 erro interno ou secrets faltando), `stopped`, `stats` e `dry_run`.
   Runs com mais de 7 dias são apagadas no início de cada run.
@@ -400,7 +401,7 @@ aberta no navegador.
 - **Piloto**: durante o piloto o operador decide **todas** as devoluções Forever novas, inclusive as sem NF automática. A equipe precisa saber anexar o XML do robô nesse período.
 - **Troca de depositante para Forever** numa devolução já recebida, com `received_at >= since`: ela passa ao fluxo Forever. Se tiver chave, a carência de 10 min começa na edição.
 - **Desligar com devoluções no fluxo** (`active = false`): elas voltam ao cliente com as 72h contadas do recebimento, e o job pode auto-decidir as mais antigas (e o aviso de 48h disparar) logo em seguida. Desligar com a aba Forever vazia, ou avisar o cliente antes.
-- **Pendências com a TI da Forever** (sem mudança): idempotência do `DEVOLUCAOINTEGRAL`, tempo de emissão, devolução parcial, HTTPS.
+- **TI da Forever** (2026-12-07): o ERP nunca emite duas NFd para a mesma NF de saída (400 na 2ª) e o SAC emite NFd à mão. **Pendentes:** devolução parcial (a mais importante), resposta/tempo da emissão, significado do `xml: null`, HTTPS, homologação.
 
 ## 8. Texto para o `CLAUDE.md` (aplicar no merge)
 

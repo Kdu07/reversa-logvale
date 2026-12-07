@@ -413,16 +413,13 @@ tiver sido definido, pode ser apagado.
 
 ## Go-live (Fase 3)
 
-0. **Atualizar o relay no Lightsail** (o `relay.js` instalado em 2026-12-01 é
-   anterior ao `X-Relay-Error`; sem a versão nova a function nunca libera uma
-   trava — seguro, mas emissões que não chegaram não são refeitas): copiar
-   `infra/millenium-relay/` e rodar `sudo ./setup.sh relay.logvalebr.com.br`
-   (token e destino são mantidos).
-   **Conferir a resposta de "sem NF"** na instância, com
-   `./consulta.sh <chave>` (só leitura): a chave de uma NF Forever **sem**
-   devolução tem de voltar **2xx** com `value: []` (ou outro corpo sem XML) —
-   o script diz se é o esperado. Se o ERP responder erro (4xx/500) nesse caso,
-   a function nunca emite — ajustar `interpretConsulta` antes.
+0. ✅ **(2026-12-07)** Relay do Lightsail atualizado para a versão com
+   `X-Relay-Error` (`sudo ./setup.sh relay.logvalebr.com.br`, token e destino
+   mantidos; backup em `/opt/millenium-relay/relay.js.bak-*`). Resposta de
+   "sem NF" conferida com `./consulta.sh` numa chave Forever sem devolução:
+   **`200 {"odata.count":1,"value":[{"xml":null}]}`** — o worker lê como
+   `absent` (item sem XML é ignorado) e seguiria para a emissão após a
+   carência. Se o relay for reinstalado em outra máquina, repetir os dois.
 1. **Banco**: `supabase db push` (migrations `028`–`031`), deixando
    `millenium_settings.active = false` (o padrão). Isso vem **antes** do merge
    da branch na main: o merge dispara o deploy na Vercel e o app passa a ler
@@ -458,8 +455,9 @@ tiver sido definido, pode ser apagado.
    - A partir daqui **todas** as devoluções Forever novas são decididas pelo
      operador. Só as do piloto têm NF automática; as outras ficam em "Sem NF
      automática — fora do piloto" e o operador anexa o XML do robô antigo.
-   - A chave do piloto **não pode** estar na planilha do robô (senão os dois
-     emitem).
+   - A chave do piloto não deve estar na planilha do robô. O ERP não emite
+     uma 2ª NFd para a mesma NF de saída (responde 400), mas o processo fica
+     mais limpo com uma só automação por chave.
    - Conferir, em até ~20 min (carência de 10 min + cron): o log `[millenium]`
      (XML achado, ou emissão disparada + resposta do ERP), o XML no bucket e as
      colunas preenchidas, os estágios na aba Forever e na tela do cliente, a
@@ -467,21 +465,41 @@ tiver sido definido, pode ser apagado.
      "Integração com o ERP" do `/admin` como "Funcionando".
 7. **Liberar para todas e desligar o robô antigo no mesmo momento** — primeiro
    o robô (e ninguém mais lança chave na planilha), depois
-   `update millenium_settings set pilot_rvs = '{}' where id = true;`. Com os
-   dois ligados ao mesmo tempo, os dois podem emitir para a mesma chave (a
-   consulta antes do POST reduz, mas não elimina o risco).
+   `update millenium_settings set pilot_rvs = '{}' where id = true;`. O ERP
+   nunca emite duas NFd para a mesma NF de saída (a 2ª tentativa recebe 400),
+   então não há risco fiscal; desligar junto evita só trabalho em dobro.
 8. A planilha vira histórico (os XMLs do Drive estão com link público —
    revogar o compartilhamento).
 
+## Respostas da TI da Forever Liss
+
+- **Host**: `45.189.93.80:6017`, com o Static IP 54.20.29.168 liberado
+  (2026-12-02).
+- **O SAC emite NFd à mão** (2026-12-07): quando o consumidor reclama (atraso,
+  avaria, desistência), o SAC da Forever pede a emissão. Por isso a NF de
+  devolução costuma existir antes de a caixa chegar, e na maioria das
+  devoluções o worker só a encontra na consulta, sem emitir nada.
+- **Uma NFd por NF de saída** (2026-12-07): a API nunca emite duas NFd para a
+  mesma NF de saída. O 2º `DEVOLUCAOINTEGRAL` responde **400**, e o caminho é
+  consultar o XML. O worker trata o 400 assim (`issuanceFollowUp`): mantém a
+  trava, grava o motivo "o ERP informou que a NF de devolução já existe;
+  buscando o XML" e consulta de novo **na mesma run**. Se o XML não aparecer
+  (um 400 por outro motivo, ex.: chave desconhecida no ERP), segue consultando
+  nas próximas runs até o teto e cai em "Falha ao buscar NF".
+
 ## Pendências com a TI da Forever Liss
 
-- Qual é o endpoint oficial (tabela acima) e em qual a liberação do IP vale.
-- Se `DEVOLUCAOINTEGRAL` é idempotente por `IDNFE` (o que acontece se o POST
-  chegar duas vezes para a mesma chave) — o app já garante no máximo um POST
-  por chave, mas é bom saber.
-- Quanto tempo a emissão leva (o relay espera 30 s pela resposta do POST).
-- Como tratar devolução **parcial** (a chamada é de devolução integral).
-- Se existe HTTPS para a API.
+Perguntadas em 2026-12-07, ainda sem resposta:
+
+- Se `{"odata.count":1,"value":[{"xml":null}]}` sempre quer dizer "não há
+  NFd" e o que a consulta devolve enquanto a NF está sendo autorizada.
+- Como é a resposta de sucesso do `DEVOLUCAOINTEGRAL` e quanto tempo a emissão
+  leva (o relay espera 30 s pela resposta do POST).
+- Como tratar devolução **parcial** (a chamada é de devolução integral e o ERP
+  só emite uma NFd por NF de saída) — **a mais importante**: sem resposta, uma
+  devolução parcial com chave recebe a NFd integral.
+- Se existe HTTPS para a API (hoje o Basic trafega em HTTP).
+- Se há ambiente de homologação e limites de chamadas / janela de manutenção.
 
 ## Riscos e observações
 
