@@ -212,7 +212,9 @@ export function healthAlert(health: MilleniumHealth | null): { title: string; de
         title:  'A busca automática da NF está falhando',
         detail: health.lastStopped
           ? `Última execução interrompida: ${health.lastStopped}`
-          : 'A última execução não terminou.',
+          : health.lastStatus != null
+            ? `A última execução respondeu ${health.lastStatus}.`
+            : 'A última execução não terminou.',
       }
   }
 }

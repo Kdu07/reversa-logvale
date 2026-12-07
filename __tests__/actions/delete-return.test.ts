@@ -75,6 +75,30 @@ describe('deleteReturnAction', () => {
     expect(mockDeleteEq).toHaveBeenCalledWith('id', 'ret-2')
   })
 
+  it('remove o XML que o robô do ERP gravou para esta devolução (millenium/<id>.xml)', async () => {
+    mockSingle.mockResolvedValue({
+      data: { return_invoice_xml_url: 'millenium/ret-5.xml', return_photos: [] },
+      error: null,
+    })
+
+    const result = await deleteReturnAction('ret-5')
+
+    expect(result).toEqual({ ok: true })
+    expect(mockRemove).toHaveBeenCalledWith(['millenium/ret-5.xml'])
+  })
+
+  it('NÃO remove um XML millenium/ de outra devolução', async () => {
+    mockSingle.mockResolvedValue({
+      data: { return_invoice_xml_url: 'millenium/outra.xml', return_photos: [] },
+      error: null,
+    })
+
+    const result = await deleteReturnAction('ret-6')
+
+    expect(result).toEqual({ ok: true })
+    expect(mockRemove).not.toHaveBeenCalled()
+  })
+
   it('apaga mesmo sem fotos nem XML de devolução', async () => {
     mockSingle.mockResolvedValue({
       data: { return_invoice_xml_url: null, return_photos: [] },

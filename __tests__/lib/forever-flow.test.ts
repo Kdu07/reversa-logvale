@@ -124,6 +124,7 @@ describe('healthAlert', () => {
     expect(healthAlert(h('stale'))?.title).toMatch(/parada/)
     expect(healthAlert(h('failing', 'relay: upstream_unreachable'))?.detail).toContain('relay: upstream_unreachable')
     expect(healthAlert(h('failing'))?.detail).toMatch(/não terminou/)
+    expect(healthAlert({ ...h('failing'), lastStatus: 500 })?.detail).toBe('A última execução respondeu 500.')
   })
 })
 

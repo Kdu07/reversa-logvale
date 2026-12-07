@@ -256,7 +256,9 @@ export async function deleteReturnAction(
     const removals: Promise<unknown>[] = []
     if (boxPaths.length)  removals.push(supabase.storage.from('box-photos').remove(boxPaths))
     if (itemPaths.length) removals.push(supabase.storage.from('item-photos').remove(itemPaths))
-    if (returnXml?.startsWith('decisions/')) {
+    // `millenium/<id>.xml` é a NF de devolução que o robô do ERP achou (fluxo
+    // Forever) — também é desta devolução só. Compara o caminho inteiro.
+    if (returnXml?.startsWith('decisions/') || returnXml === `millenium/${returnId}.xml`) {
       removals.push(supabase.storage.from('invoice-xmls').remove([returnXml]))
     }
     const reshipFiles = [ret.reship_label_url, ret.reship_danfe_url].filter(Boolean) as string[]
