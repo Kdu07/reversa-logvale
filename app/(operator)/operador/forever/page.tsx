@@ -7,6 +7,7 @@ import { StatCard, type StatAccent } from '@/components/shared/stat-card'
 import { EmptyState } from '@/components/shared/empty-state'
 import { getForeverReturnsAction, type ForeverStageFilter } from './actions'
 import { ForeverList } from './components/forever-list'
+import { ForeverHelpDialog } from './components/forever-help-dialog'
 import {
   CircleCheck, CircleAlert, FileQuestion, Hourglass, Search, ClipboardList, Truck, TriangleAlert,
   type LucideIcon,
@@ -62,6 +63,13 @@ export default async function ForeverPage({ searchParams }: { searchParams: Sear
       <PageHeader
         title="Forever"
         description={`A NF de devolução é emitida e buscada sozinha no ERP (carência de ${settings.graceMinutes} min para conferir a devolução). Com a NF pronta, a decisão é sua.`}
+        actions={
+          <ForeverHelpDialog
+            graceMinutes={settings.graceMinutes}
+            maxAttempts={settings.maxAttempts}
+            since={settings.since}
+          />
+        }
       />
 
       {alert && (
