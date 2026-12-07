@@ -3,6 +3,7 @@ import { Card } from '@/components/ui/card'
 import { cn } from '@/lib/utils'
 import { ArrowDownRight, ArrowRight, ArrowUpRight, Minus, type LucideIcon } from 'lucide-react'
 import type { Compared } from '@/lib/admin-dashboard/types'
+import { CollapsibleSection } from './collapsible-section'
 
 /** "21h", "3d 14h", "—" */
 export function formatHours(h: number | null): string {
@@ -18,20 +19,26 @@ export const fmtInt = (v: number) => v.toLocaleString('pt-BR')
 export const fmtPct = (v: number | null) =>
   v === null ? '—' : `${v.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%`
 
+/** Seção do dashboard: título com ícone + botão de reduzir/expandir. */
 export function Section({
   icon: Icon, title, description, children,
 }: { icon: LucideIcon; title: string; description?: string; children: React.ReactNode }) {
   return (
-    <section className="space-y-3">
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-          <Icon className="h-4 w-4 text-muted-foreground" />
-          {title}
-        </h2>
-        {description && <p className="text-xs text-muted-foreground">{description}</p>}
-      </div>
+    <CollapsibleSection
+      storageKey={title}
+      title={title}
+      header={
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+            <Icon className="h-4 w-4 text-muted-foreground" />
+            {title}
+          </h2>
+          {description && <p className="text-xs text-muted-foreground">{description}</p>}
+        </div>
+      }
+    >
       {children}
-    </section>
+    </CollapsibleSection>
   )
 }
 
