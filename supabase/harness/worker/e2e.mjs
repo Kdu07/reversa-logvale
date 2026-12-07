@@ -70,7 +70,7 @@ function readBody(req) {
 // (a emissão na Sefaz leva tempo): flush() roda no início de cada run.
 
 const erp = {
-  mode: new Map(), pending: new Set(), emitted: new Set(), posts: new Map(), auth: new Set(),
+  mode: new Map(), rekey: new Map(), pending: new Set(), emitted: new Set(), posts: new Map(), auth: new Set(),
   flush() { for (const key of this.pending) this.emitted.add(key); this.pending.clear() },
 }
 function nfXml(key, finNFe = '4') {
@@ -87,6 +87,13 @@ const erpServer = http.createServer(async (req, res) => {
   erp.auth.add(req.headers.authorization ?? '')
   const mode = erp.mode.get(key) ?? 'absent'
   const json = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)) }
+  // 'rekey' / 'rekey_wait': a chave é corrigida no app enquanto o worker
+  // consulta o ERP (a resposta é da chave ANTIGA e não pode ser aplicada)
+  if (req.method === 'GET' && erp.rekey.has(key)) {
+    psql(`update returns set access_key = '${erp.rekey.get(key)}' where access_key = '${key}'`)
+    if (mode === 'rekey_wait') return json(500, { erro: 'falha interna' })
+    return json(200, { 'odata.count': 1, value: [{ xml: nfXml(key) }] })
+  }
   if (req.method === 'GET' && req.url.endsWith('CONSULTAXMLDEV')) {
     if (mode === 'erp500') return json(500, { erro: 'falha interna' })
     if (mode === 'invalid') return json(200, { 'odata.count': 1, value: [{ xml: nfXml(key, '1') }] })
@@ -185,9 +192,10 @@ async function loadWorker(env) {
   let handler
   globalThis.Deno = { env: { get: (name) => process.env[name] }, serve: (h) => { handler = h } }
   await import(`${pathToFileURL(path.join(shimDir, 'fn/index.ts')).href}?v=${++loads}`)
-  return async () => {
+  return async (authorization = `Bearer ${SERVICE_KEY}`) => {
     erp.flush()
-    const res = await handler(new Request('http://worker/'))
+    const headers = authorization ? { Authorization: authorization } : {}
+    const res = await handler(new Request('http://worker/', { headers }))
     return { status: res.status, body: await res.json() }
   }
 }
@@ -249,6 +257,15 @@ async function main() {
 
   const live = await loadWorker({})
 
+  console.log('\n— quem chama')
+  const runsBeforeAuth = runCount()
+  let a = await live('')
+  check('sem Authorization: 401', a.status, 401)
+  const ANON_KEY = jwt({ role: 'anon', iss: 'supabase', iat: 1700000000, exp: 4100000000 })
+  a = await live(`Bearer ${ANON_KEY}`)
+  check('com a anon key: 401', a.status, 401)
+  check('chamadas recusadas não registram run', runCount(), runsBeforeAuth)
+
   console.log('\n— run 1')
   let r = await live()
   check('R1 run ok (200)', r.status, 200)
@@ -307,6 +324,21 @@ async function main() {
   await Promise.all([live(), live2()])
   check('uma emissão só', posts(k(112)), 1)
   check('travada', row('RV-CONC').requested, true)
+
+  console.log('\n— chave corrigida durante a run')
+  erp.mode.set(k(116), 'rekey')
+  erp.rekey.set(k(116), k(117))
+  erp.mode.set(k(118), 'rekey_wait')
+  erp.rekey.set(k(118), k(119))
+  insertReturn('RV-REKEY', F, '0', k(116))
+  insertReturn('RV-REKEY2', F, '1 hour', k(118))
+  await live()
+  x = row('RV-REKEY')
+  check('XML da chave antiga não é gravado', [x.xml, x.attempts], [null, 0])
+  check('o arquivo da chave antiga sai do storage', storage.has(`invoice-xmls/millenium/${x.id}.xml`), false)
+  x = row('RV-REKEY2')
+  check('tentativa da chave antiga não é contada', [x.attempts, x.err], [0, null])
+  erp.rekey.clear()
 
   console.log('\n— POST chega e o ERP não responde')
   insertReturn('RV-HANG', F, '1 hour', k(109))

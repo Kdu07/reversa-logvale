@@ -10,6 +10,7 @@ import {
   interpretConsulta,
   interpretIssuance,
   isMilleniumInvoicePath,
+  isServiceRoleRequest,
   milleniumInvoicePath,
   parseConsultaResponse,
   planNextStep,
@@ -345,5 +346,28 @@ describe('buildRelayRequest', () => {
       { method: 'POST', path: MILLENIUM_PATHS.devolucaoIntegral, idnfe: 'x' },
     )
     expect(req.headers.Authorization).toBe('Basic abc123')
+  })
+})
+
+describe('isServiceRoleRequest', () => {
+  const KEY = 'eyJhbGciOiJIUzI1NiJ9.service.role'
+
+  it('aceita só o Bearer com a service role', () => {
+    expect(isServiceRoleRequest(`Bearer ${KEY}`, KEY)).toBe(true)
+    expect(isServiceRoleRequest(`bearer ${KEY}`, KEY)).toBe(true)
+  })
+
+  it('recusa a anon key, outro token, prefixo ou sufixo da chave', () => {
+    expect(isServiceRoleRequest('Bearer eyJhbGciOiJIUzI1NiJ9.anon.key', KEY)).toBe(false)
+    expect(isServiceRoleRequest(`Bearer ${KEY.slice(0, -1)}`, KEY)).toBe(false)
+    expect(isServiceRoleRequest(`Bearer ${KEY}x`, KEY)).toBe(false)
+    expect(isServiceRoleRequest(KEY, KEY)).toBe(false)
+  })
+
+  it('recusa sem header ou sem a chave configurada', () => {
+    expect(isServiceRoleRequest(null, KEY)).toBe(false)
+    expect(isServiceRoleRequest('', KEY)).toBe(false)
+    expect(isServiceRoleRequest('Bearer ', '')).toBe(false)
+    expect(isServiceRoleRequest('Bearer x', '')).toBe(false)
   })
 })

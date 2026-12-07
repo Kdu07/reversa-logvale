@@ -103,6 +103,7 @@ para o código: só para o secret `MILLENIUM_BASIC_AUTH` no Supabase.
 |---|---|---|
 | Migração | `supabase/migrations/028_millenium_return_invoice.sql` | Colunas da NF automática em `returns` — trava da emissão (`return_invoice_requested_at` + `return_invoice_requested_key`, este com índice único), `return_invoice_fetch_attempts`, `_last_checked_at`, `_last_error`, `_grace_from` (início da carência), `_saved_at` —, trigger `returns_millenium_tracking`, tabelas `millenium_settings` e `millenium_runs` e a função `millenium_health()` |
 | Migração | `supabase/migrations/029_decision_source_operator.sql` | `decision_source` ganha `'operator'` (sozinha: um valor novo de enum não pode ser usado na mesma transação que o cria) |
+| Migração | `supabase/migrations/031_millenium_guard.sql` | Trigger `returns_millenium_guard`: pela API (papéis `authenticated`/`anon` — operador, gerente, cliente) ninguém grava ou limpa a trava da emissão, nem troca identificação/chave, depositante, nº de itens ou "não corresponde" depois que ela foi pedida. Worker (service_role), jobs e SQL Editor passam |
 | Migração | `supabase/migrations/030_forever_flow.sql` | Views `returns_millenium` / `returns_forever`, `is_forever_flow()`, RLS do cliente, job de 72h e aviso de 48h sem o fluxo, trava `millenium_claim_issue()`, `get_admin_dashboard` com o fluxo e a RPC `get_forever_dashboard` |
 | Helpers puros | `supabase/functions/_shared/millenium.ts` | Leitura/validação da resposta do ERP, classificação das respostas do relay e o plano de cada devolução (`planNextStep`) — `__tests__/lib/millenium.test.ts`. A elegibilidade não mora mais aqui: só na view |
 | Worker | `supabase/functions/millenium-return-invoice/index.ts` | Roda a fila a cada 10 min via pg_cron (`docs/JOBS.md`) |
@@ -422,7 +423,7 @@ tiver sido definido, pode ser apagado.
    devolução tem de voltar **2xx** com `value: []` (ou outro corpo sem XML) —
    o script diz se é o esperado. Se o ERP responder erro (4xx/500) nesse caso,
    a function nunca emite — ajustar `interpretConsulta` antes.
-1. **Banco**: `supabase db push` (migrations `028`–`030`), deixando
+1. **Banco**: `supabase db push` (migrations `028`–`031`), deixando
    `millenium_settings.active = false` (o padrão). Isso vem **antes** do merge
    da branch na main: o merge dispara o deploy na Vercel e o app passa a ler
    `millenium_settings` e `returns_forever`.
@@ -464,9 +465,13 @@ tiver sido definido, pode ser apagado.
      colunas preenchidas, os estágios na aba Forever e na tela do cliente, a
      decisão sem anexo, o download `<RV>-nf-devolucao.xml` e o painel
      "Integração com o ERP" do `/admin` como "Funcionando".
-7. **Liberar para todas**: `update millenium_settings set pilot_rvs = '{}' where id = true;`
-8. Desligar o robô antigo; a planilha vira histórico (os XMLs do Drive estão com
-   link público — revogar o compartilhamento depois).
+7. **Liberar para todas e desligar o robô antigo no mesmo momento** — primeiro
+   o robô (e ninguém mais lança chave na planilha), depois
+   `update millenium_settings set pilot_rvs = '{}' where id = true;`. Com os
+   dois ligados ao mesmo tempo, os dois podem emitir para a mesma chave (a
+   consulta antes do POST reduz, mas não elimina o risco).
+8. A planilha vira histórico (os XMLs do Drive estão com link público —
+   revogar o compartilhamento).
 
 ## Pendências com a TI da Forever Liss
 

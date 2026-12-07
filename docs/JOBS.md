@@ -62,7 +62,7 @@ supabase secrets set \
 
 > As variáveis `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` são injetadas automaticamente pelo runtime Supabase.
 
-A `millenium-return-invoice` lê a configuração da tabela **`millenium_settings`** (ligada, depositante, data de virada, carência, teto de tentativas, piloto — ver `docs/MILLENIUM.md`) e tem só os secrets do relay de IP fixo e da credencial do ERP. **Com `millenium_settings.active = false` (o padrão) a function responde `{"disabled":true}` e não faz nada** — pode ser deployada antes do go-live sem risco. Com `MILLENIUM_DRY_RUN=1` ela roda em ensaio (só GET no ERP, nada gravado nas devoluções) mesmo desligada, desde que depositante e virada estejam preenchidos. Cada execução grava uma linha em `millenium_runs` (o app avisa "integração parada" a partir delas).
+A `millenium-return-invoice` lê a configuração da tabela **`millenium_settings`** (ligada, depositante, data de virada, carência, teto de tentativas, piloto — ver `docs/MILLENIUM.md`) e tem só os secrets do relay de IP fixo e da credencial do ERP. **Com `millenium_settings.active = false` (o padrão) a function responde `{"disabled":true}` e não faz nada** — pode ser deployada antes do go-live sem risco. Com `MILLENIUM_DRY_RUN=1` ela roda em ensaio (só GET no ERP, nada gravado nas devoluções) mesmo desligada, desde que depositante e virada estejam preenchidos. Cada execução grava uma linha em `millenium_runs` (o app avisa "integração parada" a partir delas). Ela só aceita a chamada com `Authorization: Bearer <SERVICE_ROLE_KEY>` (responde **401** a qualquer outra, inclusive à anon key, que o `verify_jwt` sozinho deixaria passar).
 
 ```bash
 supabase secrets set \
@@ -115,7 +115,10 @@ SELECT cron.schedule(
     SELECT net.http_post(
       url     := 'https://<PROJECT_REF>.supabase.co/functions/v1/millenium-return-invoice',
       headers := '{"Content-Type":"application/json","Authorization":"Bearer <SERVICE_ROLE_KEY>"}'::jsonb,
-      body    := '{}'::jsonb
+      body    := '{}'::jsonb,
+      -- a run leva até ~2 min; o padrão do pg_net (5 s) registraria timeout
+      -- em net._http_response a cada execução
+      timeout_milliseconds := 120000
     );
   $$
 );

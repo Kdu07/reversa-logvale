@@ -285,4 +285,50 @@ select pg_temp.eq('O5 histórico gravado pelo operador',
   (select count(*) from return_edits e join returns r on r.id = e.return_id where r.rv = 'RV-FAIL'), 1::bigint);
 reset role;
 
+-- ─── G. Trava protegida no banco (031) ───────────────────────────────────
+-- Executa o SQL e exige a recusa 42501 do trigger returns_millenium_guard.
+create or replace function pg_temp.refused(label text, stmt text) returns void language plpgsql as $$
+begin
+  begin
+    execute stmt;
+  exception when insufficient_privilege then
+    raise warning 'ok  %', label;
+    return;
+  end;
+  raise exception 'FALHOU %: o banco aceitou', label;
+end $$;
+-- RV-KREQ: emissão já pedida (seção K)
+set role authenticated;
+select set_config('request.jwt.claim.sub', 'aaaaaaaa-0000-0000-0000-000000000002', false);  -- operador
+select pg_temp.refused('G1 operador não limpa a trava',
+  $q$update returns set return_invoice_requested_at = null, return_invoice_requested_key = null where rv = 'RV-KREQ'$q$);
+select pg_temp.refused('G2 operador não troca a chave depois da emissão',
+  $q$update returns set access_key = pg_temp.k(48) where rv = 'RV-KREQ'$q$);
+select pg_temp.refused('G3 operador não troca o depositante depois da emissão',
+  $q$update returns set depositor_id = 'dddddddd-0000-0000-0000-0000000000aa' where rv = 'RV-KREQ'$q$);
+select pg_temp.refused('G4 operador não marca Caixa vazia depois da emissão',
+  $q$update returns set item_count = 0 where rv = 'RV-KREQ'$q$);
+select pg_temp.refused('G5 operador não grava uma trava',
+  $q$update returns set return_invoice_requested_at = now() where rv = 'RV-KMAN'$q$);
+select pg_temp.refused('G6 operador não insere devolução já travada',
+  $q$insert into returns (identifier_type, access_key, rv, item_count, damaged_item_count, depositor_id, received_at,
+       received_by, return_invoice_requested_at)
+     values ('access_key', pg_temp.k(49), 'RV-GINS', 1, 0, 'dddddddd-0000-0000-0000-00000000000f', now(),
+       'aaaaaaaa-0000-0000-0000-000000000002', now())$q$);
+with u as (update returns set final_customer_name = 'Fulano' where rv = 'RV-KREQ' returning 1)
+  select pg_temp.eq('G7 cliente final segue editável depois da emissão', count(*), 1::bigint) from u;
+with u as (update returns set access_key = pg_temp.k(50) where rv = 'RV-KMAN' returning 1)
+  select pg_temp.eq('G8 sem emissão pedida, a chave segue editável', count(*), 1::bigint) from u;
+select set_config('request.jwt.claim.sub', 'aaaaaaaa-0000-0000-0000-000000000001', false);  -- gerente
+select pg_temp.refused('G9 gerente também não limpa a trava',
+  $q$update returns set return_invoice_requested_at = null where rv = 'RV-KREQ'$q$);
+select pg_temp.refused('G10 gerente não troca a chave depois da emissão',
+  $q$update returns set access_key = pg_temp.k(48) where rv = 'RV-KREQ'$q$);
+reset role;
+set role service_role;
+with u as (update returns set return_invoice_requested_at = null, return_invoice_requested_key = null
+             where rv = 'RV-KREQ' returning 1)
+  select pg_temp.eq('G11 o worker (service_role) libera a trava', count(*), 1::bigint) from u;
+reset role;
+
 select 'TODOS OS CENÁRIOS PASSARAM' as resultado;

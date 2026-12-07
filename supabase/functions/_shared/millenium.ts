@@ -248,6 +248,27 @@ export function classifyRelayResponse(status: number, relayError: string | null)
   return RELAY_NOT_DELIVERED.has(relayError) ? { kind: 'not_delivered', reason } : { kind: 'unknown', reason }
 }
 
+// ─── Quem pode chamar a function ──────────────────────────────────────────
+
+/**
+ * A chamada veio com a chave service_role (o cron)? `verify_jwt` só confere
+ * a assinatura: a anon key — pública, vai no bundle do app — também passa
+ * por ele. Sem esta checagem qualquer pessoa poderia disparar runs e martelar
+ * o ERP. Comparação em tempo constante.
+ */
+export function isServiceRoleRequest(authorization: string | null, serviceRoleKey: string): boolean {
+  if (!serviceRoleKey || !authorization) return false
+  const m = authorization.match(/^Bearer\s+(\S+)\s*$/i)
+  if (!m) return false
+  const a = m[1]
+  const b = serviceRoleKey
+  let diff = a.length ^ b.length
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0)
+  }
+  return diff === 0
+}
+
 // ─── Decisão do worker ────────────────────────────────────────────────────
 
 export type ConsultaVerdict =

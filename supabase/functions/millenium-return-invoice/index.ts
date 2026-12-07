@@ -36,6 +36,7 @@ import {
   classifyRelayResponse,
   interpretConsulta,
   interpretIssuance,
+  isServiceRoleRequest,
   milleniumInvoicePath,
   planNextStep,
   shortReason,
@@ -45,10 +46,8 @@ import {
   type RelayOutcome,
 } from '../_shared/millenium.ts'
 
-const supabase = createClient(
-  Deno.env.get('SUPABASE_URL')!,
-  Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
-)
+const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+const supabase = createClient(Deno.env.get('SUPABASE_URL')!, SERVICE_ROLE_KEY)
 
 const RELAY_URL   = Deno.env.get('MILLENIUM_RELAY_URL') ?? ''
 const RELAY_TOKEN = Deno.env.get('MILLENIUM_RELAY_TOKEN') ?? ''
@@ -109,7 +108,12 @@ interface RelayCall {
   raw:     string
 }
 
-Deno.serve(async (_req) => {
+Deno.serve(async (req) => {
+  // Só o cron (service_role): verify_jwt aceita também a anon key, que é pública
+  if (!isServiceRoleRequest(req.headers.get('Authorization'), SERVICE_ROLE_KEY)) {
+    return json({ error: 'unauthorized' }, 401)
+  }
+
   const { data: settings, error: setErr } = await supabase
     .from('millenium_settings')
     .select('active, depositor_id, since')
@@ -419,6 +423,7 @@ async function touchChecked(r: PendingReturn): Promise<void> {
     .from('returns')
     .update({ return_invoice_last_checked_at: new Date().toISOString() })
     .eq('id', r.id)
+    .eq('access_key', r.access_key)
   if (error) throw new Error(`última consulta: ${error.message}`)
 }
 
@@ -431,6 +436,7 @@ async function markChecked(r: PendingReturn, lastError: string | null): Promise<
       return_invoice_last_error:      lastError ? shortReason(lastError) : null,
     })
     .eq('id', r.id)
+    .eq('access_key', r.access_key)
   if (error) console.error(`[millenium] ${r.rv}: não consegui gravar a última consulta (${error.message})`)
 }
 
@@ -441,7 +447,10 @@ async function registerAttempt(r: PendingReturn, reason: string): Promise<void> 
   const lastError = reason === WAITING_XML_REASON && r.return_invoice_last_error
     ? r.return_invoice_last_error
     : shortReason(reason)
-  const { error } = await supabase
+  // Só com a chave que foi consultada: se ela mudou durante a run, o trigger
+  // da 028 já zerou as tentativas e o motivo — não sobrescrever com os da
+  // chave antiga.
+  const { data: updated, error } = await supabase
     .from('returns')
     .update({
       return_invoice_fetch_attempts:  attempts,
@@ -449,7 +458,13 @@ async function registerAttempt(r: PendingReturn, reason: string): Promise<void> 
       return_invoice_last_error:      lastError,
     })
     .eq('id', r.id)
+    .eq('access_key', r.access_key)
+    .select('id')
   if (error) throw new Error(`tentativas: ${error.message}`)
+  if (!updated || updated.length === 0) {
+    console.log(`[millenium] ${r.rv}: a chave mudou durante a run — tentativa não contada`)
+    return
+  }
 
   if (attempts >= r.millenium_max_attempts) {
     const where = r.status === 'awaiting_decision'
@@ -476,17 +491,30 @@ async function persistXml(r: PendingReturn, xml: string, meta: InvoiceMeta): Pro
   // Chave da NF de devolução para os relatórios (sem esperar o backfill)
   if (meta.invoiceKey) update.return_invoice_key = meta.invoiceKey
 
-  // Condicional: se alguém anexou um XML entre a consulta e agora, o dele vale
+  // Condicional: se alguém anexou um XML entre a consulta e agora, o dele
+  // vale; e se a chave foi corrigida, este XML é da chave ANTIGA — não serve.
   const { data: updated, error: updErr } = await supabase
     .from('returns')
     .update(update)
     .eq('id', r.id)
+    .eq('access_key', r.access_key)
     .is('return_invoice_xml_url', null)
     .select('id')
   if (updErr) throw new Error(`update: ${updErr.message}`)
   if (!updated || updated.length === 0) {
-    await supabase.storage.from('invoice-xmls').remove([path])
-    console.log(`[millenium] ${r.rv}: um XML foi anexado nesse meio-tempo — o automático foi descartado`)
+    // Só apaga o arquivo se ele não for o vinculado: numa execução simultânea
+    // a outra run pode ter acabado de gravar ESTE mesmo caminho na devolução.
+    const { data: current } = await supabase
+      .from('returns')
+      .select('return_invoice_xml_url')
+      .eq('id', r.id)
+      .maybeSingle()
+    if (current && current.return_invoice_xml_url !== path) {
+      await supabase.storage.from('invoice-xmls').remove([path])
+    }
+    console.log(
+      `[millenium] ${r.rv}: um XML foi anexado ou a chave mudou nesse meio-tempo — o automático foi descartado`,
+    )
     return
   }
   console.log(`[millenium] ${r.rv}: XML salvo (NF ${meta.nnf ?? '?'})`)
