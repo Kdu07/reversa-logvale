@@ -255,18 +255,27 @@ export function classifyRelayResponse(status: number, relayError: string | null)
  * a assinatura: a anon key — pública, vai no bundle do app — também passa
  * por ele. Sem esta checagem qualquer pessoa poderia disparar runs e martelar
  * o ERP. Comparação em tempo constante.
+ *
+ * Aceita qualquer uma das chaves dadas (vazias são ignoradas): em projetos
+ * com as chaves novas de API, a `SUPABASE_SERVICE_ROLE_KEY` injetada na
+ * function não é a service_role JWT (legacy) que o cron manda do Vault — essa
+ * vai no secret `MILLENIUM_CRON_KEY`.
  */
-export function isServiceRoleRequest(authorization: string | null, serviceRoleKey: string): boolean {
-  if (!serviceRoleKey || !authorization) return false
+export function isServiceRoleRequest(authorization: string | null, ...keys: string[]): boolean {
+  if (!authorization) return false
   const m = authorization.match(/^Bearer\s+(\S+)\s*$/i)
   if (!m) return false
   const a = m[1]
-  const b = serviceRoleKey
-  let diff = a.length ^ b.length
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0)
+  let ok = false
+  for (const b of keys) {
+    if (!b) continue
+    let diff = a.length ^ b.length
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0)
+    }
+    if (diff === 0) ok = true
   }
-  return diff === 0
+  return ok
 }
 
 // ─── Decisão do worker ────────────────────────────────────────────────────

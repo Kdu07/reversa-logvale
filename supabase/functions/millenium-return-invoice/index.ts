@@ -48,6 +48,8 @@ import {
 } from '../_shared/millenium.ts'
 
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+// Chave que o cron manda (service_role JWT do Vault), quando difere da injetada
+const CRON_KEY = Deno.env.get('MILLENIUM_CRON_KEY') ?? ''
 const supabase = createClient(Deno.env.get('SUPABASE_URL')!, SERVICE_ROLE_KEY)
 
 const RELAY_URL   = Deno.env.get('MILLENIUM_RELAY_URL') ?? ''
@@ -111,7 +113,7 @@ interface RelayCall {
 
 Deno.serve(async (req) => {
   // Só o cron (service_role): verify_jwt aceita também a anon key, que é pública
-  if (!isServiceRoleRequest(req.headers.get('Authorization'), SERVICE_ROLE_KEY)) {
+  if (!isServiceRoleRequest(req.headers.get('Authorization'), SERVICE_ROLE_KEY, CRON_KEY)) {
     return json({ error: 'unauthorized' }, 401)
   }
 

@@ -62,13 +62,13 @@ supabase secrets set \
 
 > As variáveis `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` são injetadas automaticamente pelo runtime Supabase.
 
-A `millenium-return-invoice` lê a configuração da tabela **`millenium_settings`** (ligada, depositante, data de virada, carência, teto de tentativas, piloto — ver `docs/MILLENIUM.md`) e tem só os secrets do relay de IP fixo e da credencial do ERP. **Com `millenium_settings.active = false` (o padrão) a function responde `{"disabled":true}` e não faz nada** — pode ser deployada antes do go-live sem risco. Com `MILLENIUM_DRY_RUN=1` ela roda em ensaio (só GET no ERP, nada gravado nas devoluções) mesmo desligada, desde que depositante e virada estejam preenchidos. Cada execução grava uma linha em `millenium_runs` (o app avisa "integração parada" a partir delas). Ela só aceita a chamada com `Authorization: Bearer <SERVICE_ROLE_KEY>` (responde **401** a qualquer outra, inclusive à anon key, que o `verify_jwt` sozinho deixaria passar).
+A `millenium-return-invoice` lê a configuração da tabela **`millenium_settings`** (ligada, depositante, data de virada, carência, teto de tentativas, piloto — ver `docs/MILLENIUM.md`) e tem só os secrets do relay de IP fixo e da credencial do ERP. **Com `millenium_settings.active = false` (o padrão) a function responde `{"disabled":true}` e não faz nada** — pode ser deployada antes do go-live sem risco. Com `MILLENIUM_DRY_RUN=1` ela roda em ensaio (só GET no ERP, nada gravado nas devoluções) mesmo desligada, desde que depositante e virada estejam preenchidos. Cada execução grava uma linha em `millenium_runs` (o app avisa "integração parada" a partir delas). Ela só aceita a chamada com `Authorization: Bearer <SERVICE_ROLE_KEY>` (responde **401** a qualquer outra, inclusive à anon key, que o `verify_jwt` sozinho deixaria passar). Em projetos com as chaves novas de API (como o de produção), a `SUPABASE_SERVICE_ROLE_KEY` injetada na function **não** é a service_role JWT que o cron manda do Vault (`cron_service_role_key`): por isso o secret `MILLENIUM_CRON_KEY` guarda essa mesma JWT, e a function aceita qualquer uma das duas.
 
 ```bash
 supabase secrets set \
   MILLENIUM_RELAY_URL=https://relay.<dominio> \
   MILLENIUM_RELAY_TOKEN=<token gerado pelo setup.sh no Lightsail> \
-  MILLENIUM_BASIC_AUTH=<base64 de usuario:senha do ERP>
+  MILLENIUM_BASIC_AUTH=<base64 de usuario:senha do ERP> \n  MILLENIUM_CRON_KEY=<service_role JWT, a mesma do Vault cron_service_role_key>
 # opcional, só no ensaio:
 supabase secrets set MILLENIUM_DRY_RUN=1
 ```

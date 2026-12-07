@@ -392,5 +392,14 @@ describe('isServiceRoleRequest', () => {
     expect(isServiceRoleRequest('', KEY)).toBe(false)
     expect(isServiceRoleRequest('Bearer ', '')).toBe(false)
     expect(isServiceRoleRequest('Bearer x', '')).toBe(false)
+    expect(isServiceRoleRequest('Bearer x', '', '')).toBe(false)
+  })
+
+  it('aceita a chave do cron (MILLENIUM_CRON_KEY) quando difere da injetada', () => {
+    const CRON = 'eyJhbGciOiJIUzI1NiJ9.legacy.service'
+    expect(isServiceRoleRequest(`Bearer ${CRON}`, KEY, CRON)).toBe(true)
+    expect(isServiceRoleRequest(`Bearer ${KEY}`, KEY, CRON)).toBe(true)
+    expect(isServiceRoleRequest(`Bearer ${CRON}`, KEY, '')).toBe(false)
+    expect(isServiceRoleRequest('Bearer eyJhbGciOiJIUzI1NiJ9.anon.key', KEY, CRON)).toBe(false)
   })
 })
