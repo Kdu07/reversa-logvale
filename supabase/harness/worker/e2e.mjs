@@ -103,9 +103,14 @@ const erpServer = http.createServer(async (req, res) => {
   if (req.method === 'POST' && req.url.endsWith('DEVOLUCAOINTEGRAL')) {
     erp.posts.set(key, (erp.posts.get(key) ?? 0) + 1)
     // 'sac_race': o SAC pediu a NFd à mão entre a consulta e o POST — o ERP
-    // recusa com 400 e a NF já existe. 'post400': 400 sem NF nenhuma.
+    // recusa com 400 e a NF já existe. 'post400': 400 sem NF nenhuma, com o
+    // envelope de erro real do Millenium (RV21290, 2026-12-08: troca vinculada).
     if (mode === 'sac_race') { erp.emitted.add(key); return json(400, { erro: 'já existe devolução' }) }
-    if (mode === 'post400') return json(400, { erro: 'não processado' })
+    if (mode === 'post400') {
+      return json(400, { error: { code: 400, message: { lang: 'en-us', value:
+        'Remote Call Error:(MILLENIUM!TRQ_FACIL.CHAMADOS.DEVOLUCAOINTEGRAL) (EValidationError) \r\n' +
+        'Nessa nota já está vinculada uma troca\\devolução para o produto selecionado!' } } })
+    }
     erp.pending.add(key)
     if (mode === 'post_hang') return // chegou, mas nunca responde
     return json(200, { ok: true })
@@ -121,6 +126,7 @@ const relayServer = createRelay({
   token: 'token-do-relay',
   target: `http://127.0.0.1:${PORTS.erp}`,
   responseTimeoutMs: 1500,
+  postResponseTimeoutMs: 1500,
   connectTimeoutMs: 1000,
   log: { log() {}, warn() {}, error() {}, info() {} },
 })
@@ -353,12 +359,13 @@ async function main() {
   x = row('RV-SAC')
   check('SAC emitiu no meio: XML gravado na mesma run, 1 POST', [x.stage, x.requested, x.err, posts(k(120))], ['nf_pronta', true, null, 1])
   x = row('RV-400')
-  check('400 sem NF: trava mantida + aviso de "já existe"', [x.requested, x.xml, x.attempts, x.err, posts(k(121))],
-    [true, null, 0, 'o ERP informou que a NF de devolução já existe; buscando o XML', 1])
+  const MSG_400 = 'o ERP recusou a emissão: "Nessa nota já está vinculada uma troca\\devolução para o produto selecionado!"; buscando o XML'
+  check('400 sem NF: trava mantida + mensagem do ERP no motivo', [x.requested, x.xml, x.attempts, x.err, posts(k(121))],
+    [true, null, 0, MSG_400, 1])
   await live()
   x = row('RV-400')
-  check('run seguinte: só consulta, conta tentativa e mantém o aviso', [x.attempts, x.err, posts(k(121))],
-    [1, 'o ERP informou que a NF de devolução já existe; buscando o XML', 1])
+  check('run seguinte: só consulta, conta tentativa e mantém a mensagem', [x.attempts, x.err, posts(k(121))],
+    [1, MSG_400, 1])
 
   console.log('\n— POST chega e o ERP não responde')
   insertReturn('RV-HANG', F, '1 hour', k(109))

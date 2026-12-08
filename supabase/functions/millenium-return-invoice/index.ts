@@ -34,6 +34,7 @@ import {
   WAITING_XML_REASON,
   buildRelayRequest,
   classifyRelayResponse,
+  erpErrorMessage,
   interpretConsulta,
   interpretIssuance,
   isServiceRoleRequest,
@@ -62,12 +63,18 @@ const BASIC_AUTH  = Deno.env.get('MILLENIUM_BASIC_AUTH') ?? ''
 const DRY_RUN     = ['1', 'true', 'sim'].includes((Deno.env.get('MILLENIUM_DRY_RUN') ?? '').toLowerCase())
 
 const BATCH_LIMIT      = 200
-// O relay desiste em ~40 s (10 s para conectar + 30 s de resposta); o fetch
-// espera um pouco mais para o relay sempre responder primeiro.
+// O relay desiste da consulta em ~40 s (10 s para conectar + 30 s de
+// resposta) e da emissão em ~100 s (10 + 90: o DEVOLUCAOINTEGRAL espera a
+// Sefaz e passou dos 30 s em produção). O fetch espera um pouco mais, para o
+// relay sempre responder primeiro — um 504 dele é "pode ter chegado".
 const FETCH_TIMEOUT_MS = 45_000
-// Nenhuma chamada nova ao ERP começa depois disso: a pior run (orçamento +
-// uma chamada no limite) fica abaixo do wall-clock limit da Edge Function.
+const ISSUE_FETCH_TIMEOUT_MS = 105_000
+// Nenhuma consulta nova começa depois de RUN_BUDGET_MS, e nenhuma emissão
+// depois de ISSUE_BUDGET_MS: a pior run (25 s + uma emissão no limite,
+// ~130 s) fica abaixo do limite de 150 s da Edge Function e do timeout do
+// cron (150 s, docs/JOBS.md).
 const RUN_BUDGET_MS    = 60_000
+const ISSUE_BUDGET_MS  = 25_000
 // Histórico de runs mantido para o aviso de "integração parada".
 const RUNS_RETENTION_DAYS = 7
 
@@ -159,6 +166,7 @@ async function processQueue(): Promise<RunResult> {
 
   const started = Date.now()
   const hasBudget = () => Date.now() - started < RUN_BUDGET_MS
+  const hasIssueBudget = () => Date.now() - started < ISSUE_BUDGET_MS
 
   // A regra de quem entra na fila mora na view (migration 030) — a mesma que
   // o app usa para mostrar os estágios. Menos tentativas primeiro: as
@@ -229,7 +237,7 @@ async function processQueue(): Promise<RunResult> {
           stats.waiting++
           break
         case 'request': {
-          if (!hasBudget()) {
+          if (!hasIssueBudget()) {
             stopped = 'orçamento de tempo da run esgotado antes da emissão'
             break rows
           }
@@ -349,7 +357,7 @@ async function callRelay(
       method:  req.method,
       headers: req.headers,
       body:    req.body,
-      signal:  AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      signal:  AbortSignal.timeout(method === 'POST' ? ISSUE_FETCH_TIMEOUT_MS : FETCH_TIMEOUT_MS),
     })
   } catch (e) {
     // Timeout ou falha de rede: não dá para saber se o relay repassou
@@ -416,9 +424,9 @@ async function issueOnce(
     return { stop: verdict.reason }
   }
   console.log(`[millenium] ${r.rv}: emissão pedida — ERP respondeu ${verdict.status}: ${snippet(post.raw)}`)
-  // Motivo (as esperas seguintes o preservam): nada no 2xx, "já existe" no
-  // 400, o status nos demais
-  const followUp = issuanceFollowUp(verdict.status)
+  // Motivo (as esperas seguintes o preservam): nada no 2xx; no 400 e nos
+  // demais, a mensagem de erro do ERP (para o operador ver na aba Forever)
+  const followUp = issuanceFollowUp(verdict.status, erpErrorMessage(post.body))
   await markChecked(r, followUp.reason)
   return followUp.consultNow ? 'already_issued' : 'requested'
 }

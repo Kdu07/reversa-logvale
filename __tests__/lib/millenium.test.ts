@@ -5,6 +5,7 @@ import {
   WAITING_XML_REASON,
   buildRelayRequest,
   classifyRelayResponse,
+  erpErrorMessage,
   extractInvoiceMeta,
   extractXmlCandidates,
   interpretConsulta,
@@ -318,6 +319,64 @@ describe('issuanceFollowUp', () => {
   it('outros status ficam como motivo e esperam a próxima run', () => {
     expect(issuanceFollowUp(500)).toEqual({ reason: 'o ERP respondeu 500 ao pedido de emissão', consultNow: false })
     expect(issuanceFollowUp(422)).toEqual({ reason: 'o ERP respondeu 422 ao pedido de emissão', consultNow: false })
+  })
+
+  it('com a mensagem do ERP, o motivo mostra o que ele respondeu', () => {
+    expect(issuanceFollowUp(400, 'Nessa nota já está vinculada uma troca')).toEqual({
+      reason: 'o ERP recusou a emissão: "Nessa nota já está vinculada uma troca"; buscando o XML',
+      consultNow: true,
+    })
+    expect(issuanceFollowUp(500, 'Access violation')).toEqual({
+      reason: 'o ERP respondeu 500 ao pedido de emissão: "Access violation"',
+      consultNow: false,
+    })
+    expect(issuanceFollowUp(200, 'ignorada')).toEqual({ reason: null, consultNow: false })
+  })
+})
+
+describe('erpErrorMessage', () => {
+  // Corpo real do 400 de 2026-12-08 (RV21290), depois do JSON.parse
+  const REAL_400 = {
+    error: {
+      code: 400,
+      message: {
+        lang: 'en-us',
+        value:
+          'Remote Call Error:(MILLENIUM!TRQ_FACIL.CHAMADOS.DEVOLUCAOINTEGRAL) (EValidationError) \r\n' +
+          'Nessa nota já está vinculada uma troca\\devolução para o produto selecionado!',
+      },
+    },
+  }
+
+  it('tira o prefixo técnico e deixa só a mensagem', () => {
+    expect(erpErrorMessage(REAL_400)).toBe(
+      'Nessa nota já está vinculada uma troca\\devolução para o produto selecionado!',
+    )
+  })
+
+  it('aceita message como texto direto', () => {
+    expect(erpErrorMessage({ error: { code: 500, message: 'Erro interno' } })).toBe('Erro interno')
+  })
+
+  it('esconde CPF, chave, telefone e e-mail', () => {
+    const msg = erpErrorMessage({
+      error: { message: { value: 'Cliente 123.456.789-09 (ana@x.com) chave 35260807731253000180550010001234561000123456 item 12' } },
+    })
+    expect(msg).toBe('Cliente … … chave … item 12')
+  })
+
+  it('corpo fora do envelope, vazio ou sem mensagem → null', () => {
+    expect(erpErrorMessage(null)).toBeNull()
+    expect(erpErrorMessage('texto cru')).toBeNull()
+    expect(erpErrorMessage({ 'odata.count': 1, value: [] })).toBeNull()
+    expect(erpErrorMessage({ error: { code: 400 } })).toBeNull()
+    expect(erpErrorMessage({ error: { message: { value: 'Remote Call Error:(X) (EValidationError)  ' } } })).toBeNull()
+  })
+
+  it('mensagem longa é cortada', () => {
+    const msg = erpErrorMessage({ error: { message: 'a'.repeat(300) } })!
+    expect(msg).toHaveLength(140)
+    expect(msg.endsWith('…')).toBe(true)
   })
 })
 

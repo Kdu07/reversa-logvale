@@ -315,8 +315,9 @@ export const GRACE_REASON = 'carência antes da emissão'
 
 /**
  * Motivo curto para `returns.return_invoice_last_error` — aparece para o
- * operador e o admin. Só texto nosso (nunca trecho da resposta do ERP, que
- * traz dados do consumidor), numa linha, com teto de tamanho.
+ * operador e o admin. Texto nosso, numa linha, com teto de tamanho; do ERP
+ * entra só a mensagem de erro já limpa por `erpErrorMessage` (nunca o corpo
+ * da resposta, que traz dados do consumidor).
  */
 export function shortReason(reason: string, max = 200): string {
   const s = reason.replace(/\s+/g, ' ').trim()
@@ -377,16 +378,59 @@ export const ALREADY_ISSUED_STATUS = 400
 /** Motivo mostrado quando o ERP respondeu que a NF de devolução já existe. */
 export const ALREADY_ISSUED_REASON = 'o ERP informou que a NF de devolução já existe; buscando o XML'
 
+/** Teto da mensagem do ERP dentro do motivo (o motivo inteiro tem 200). */
+const ERP_MESSAGE_MAX = 140
+
+/**
+ * A mensagem de erro que o ERP devolveu, pronta para o operador ler — ou null.
+ * O Millenium responde erros no envelope OData
+ * `{"error":{"code":400,"message":{"lang":"en-us","value":"Remote Call Error:(MILLENIUM!…) (EValidationError) <CR><LF>Nessa nota já está vinculada uma troca\devolução para o produto selecionado!"}}}`;
+ * fica só o texto depois do prefixo técnico. Por cautela (LGPD), sequências
+ * de 5+ dígitos (CPF, chave, telefone) e e-mails viram "…".
+ */
+export function erpErrorMessage(body: unknown): string | null {
+  if (!body || typeof body !== 'object') return null
+  const error = (body as { error?: unknown }).error
+  if (!error || typeof error !== 'object') return null
+  const message = (error as { message?: unknown }).message
+  const raw =
+    typeof message === 'string'
+      ? message
+      : message && typeof message === 'object' && typeof (message as { value?: unknown }).value === 'string'
+        ? (message as { value: string }).value
+        : null
+  if (!raw) return null
+  const text = raw
+    .replace(/^\s*Remote Call Error:\s*\([^)]*\)\s*(\(\w+\))?/i, '')
+    .replace(/\S+@\S+/g, '…')
+    .replace(/\d[\d.\-/]{3,}\d/g, (m) => (m.replace(/\D/g, '').length >= 5 ? '…' : m))
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!text) return null
+  return text.length > ERP_MESSAGE_MAX ? `${text.slice(0, ERP_MESSAGE_MAX - 1)}…` : text
+}
+
 /**
  * O que gravar como motivo depois que o ERP RESPONDEU ao pedido de emissão
- * (`delivered`): null quando aceitou (2xx); o aviso de "já existe" no 400; o
- * status nos demais. `consultNow` = vale consultar o XML na mesma run — só no
- * 400, em que a NF já está autorizada; depois de um 2xx ela ainda vai à Sefaz.
+ * (`delivered`): null quando aceitou (2xx); no 400, "já existe" — com a
+ * mensagem do ERP, quando veio, para o operador ver o motivo real (ex.: a NF
+ * de saída tem uma troca vinculada e nunca terá NFd); nos demais, o status
+ * (+ mensagem). `consultNow` = vale consultar o XML na mesma run — só no 400,
+ * em que a NF já está autorizada; depois de um 2xx ela ainda vai à Sefaz.
  */
-export function issuanceFollowUp(status: number): { reason: string | null; consultNow: boolean } {
+export function issuanceFollowUp(
+  status: number,
+  erpMessage: string | null = null,
+): { reason: string | null; consultNow: boolean } {
   if (status >= 200 && status < 300) return { reason: null, consultNow: false }
-  if (status === ALREADY_ISSUED_STATUS) return { reason: ALREADY_ISSUED_REASON, consultNow: true }
-  return { reason: `o ERP respondeu ${status} ao pedido de emissão`, consultNow: false }
+  if (status === ALREADY_ISSUED_STATUS) {
+    return {
+      reason: erpMessage ? `o ERP recusou a emissão: "${erpMessage}"; buscando o XML` : ALREADY_ISSUED_REASON,
+      consultNow: true,
+    }
+  }
+  const base = `o ERP respondeu ${status} ao pedido de emissão`
+  return { reason: erpMessage ? `${base}: "${erpMessage}"` : base, consultNow: false }
 }
 
 export function interpretIssuance(outcome: RelayOutcome): IssuanceVerdict {

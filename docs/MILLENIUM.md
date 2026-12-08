@@ -359,8 +359,10 @@ esse aviso, as devoluções ficariam "Buscando NF" em silêncio.
 - `GET /healthz` público para smoke test. Erros do próprio relay levam o
   header `X-Relay-Error`: `502 upstream_unreachable` = a conexão com o ERP nem
   abriu (é o que se vê enquanto o IP não está liberado); `504
-  upstream_no_response` = conectou mas o ERP não respondeu em 30 s (pode ter
-  recebido). Conexão nova por chamada (`agent: false`), para a distinção valer.
+  upstream_no_response` = conectou mas o ERP não respondeu a tempo — 30 s na
+  consulta, 90 s na emissão (pode ter recebido). A emissão espera mais porque
+  o `DEVOLUCAOINTEGRAL` aguarda a Sefaz: em 2026-12-08 a 1ª emissão real (RV21289)
+  passou dos 30 s, foi cortada e mesmo assim saiu. Conexão nova por chamada (`agent: false`), para a distinção valer.
 - Caddy na frente faz TLS automático (Let's Encrypt) — o trecho app→relay é
   HTTPS; o trecho relay→ERP é HTTP puro (limitação do lado deles).
 - O relay escuta só em `127.0.0.1:8787` e o `setup.sh` convive com o que já
@@ -378,7 +380,7 @@ em `millenium_settings` (acima).
 | Supabase | `MILLENIUM_RELAY_TOKEN` | Token gerado pelo `setup.sh` (em `/etc/millenium-relay.env` na instância) |
 | Supabase | `MILLENIUM_BASIC_AUTH` | Base64 de `usuario:senha` do ERP (ou o header `Basic …` completo) |
 | Supabase (opcional) | `MILLENIUM_DRY_RUN` | `1` = **ensaio**: consulta o ERP de verdade (só GET), mas não emite e não grava nas devoluções nem no storage (só a linha da run, marcada como ensaio) — loga `[millenium][ensaio] RV…: EMITIRIA / GRAVARIA / …`. Roda mesmo com `active = false` |
-| Lightsail (`/etc/millenium-relay.env`) | `RELAY_TOKEN`, `MILLENIUM_TARGET`, `PORT` | Config do relay (opcionais: `ALLOWED_PATHS`, `CONNECT_TIMEOUT_MS`, `RESPONSE_TIMEOUT_MS`) |
+| Lightsail (`/etc/millenium-relay.env`) | `RELAY_TOKEN`, `MILLENIUM_TARGET`, `PORT` | Config do relay (opcionais: `ALLOWED_PATHS`, `CONNECT_TIMEOUT_MS` = 10 s, `RESPONSE_TIMEOUT_MS` = 30 s, `POST_RESPONSE_TIMEOUT_MS` = 90 s) |
 
 Saíram, por virarem colunas de `millenium_settings`: `MILLENIUM_DEPOSITOR_CNPJ`,
 `MILLENIUM_SINCE` e `MILLENIUM_ONLY_RVS` (nos secrets e na Vercel). Se algum já
@@ -482,10 +484,16 @@ tiver sido definido, pode ser apagado.
 - **Uma NFd por NF de saída** (2026-12-07): a API nunca emite duas NFd para a
   mesma NF de saída. O 2º `DEVOLUCAOINTEGRAL` responde **400**, e o caminho é
   consultar o XML. O worker trata o 400 assim (`issuanceFollowUp`): mantém a
-  trava, grava o motivo "o ERP informou que a NF de devolução já existe;
-  buscando o XML" e consulta de novo **na mesma run**. Se o XML não aparecer
-  (um 400 por outro motivo, ex.: chave desconhecida no ERP), segue consultando
-  nas próximas runs até o teto e cai em "Falha ao buscar NF".
+  trava, grava como motivo a mensagem do ERP (`erpErrorMessage`: só o texto
+  depois de "Remote Call Error:(…) (EValidationError)", sem números longos nem
+  e-mails) — "o ERP recusou a emissão: "…"; buscando o XML", ou "o ERP
+  informou que a NF de devolução já existe; buscando o XML" se não veio
+  mensagem — e consulta de novo **na mesma run**. Se o XML não aparecer, segue
+  consultando nas próximas runs até o teto e cai em "Falha ao buscar NF".
+  Caso real (RV21290, 2026-12-08): "Nessa nota já está vinculada uma
+  troca\devolução para o produto selecionado!", com a consulta seguindo
+  `xml: null` — a NF de saída tem uma troca/devolução aberta no ERP sem NFd
+  (provavelmente uma troca); só o SAC/TI da Forever resolve.
 
 ## Pendências com a TI da Forever Liss
 
@@ -494,7 +502,8 @@ Perguntadas em 2026-12-07, ainda sem resposta:
 - Se `{"odata.count":1,"value":[{"xml":null}]}` sempre quer dizer "não há
   NFd" e o que a consulta devolve enquanto a NF está sendo autorizada.
 - Como é a resposta de sucesso do `DEVOLUCAOINTEGRAL` e quanto tempo a emissão
-  leva (o relay espera 30 s pela resposta do POST).
+  leva (o relay espera 90 s pela resposta do POST; a 1ª emissão real passou
+  dos 30 s).
 - Como tratar devolução **parcial** (a chamada é de devolução integral e o ERP
   só emite uma NFd por NF de saída) — **a mais importante**: sem resposta, uma
   devolução parcial com chave recebe a NFd integral.

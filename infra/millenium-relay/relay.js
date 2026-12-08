@@ -24,7 +24,9 @@
  * Env (via /etc/millenium-relay.env): RELAY_TOKEN, MILLENIUM_TARGET
  * (ex.: http://45.189.93.80:6017), PORT (default 8787 — a 8080 costuma
  * estar ocupada por outros serviços). Opcionais: ALLOWED_PATHS (vírgula),
- * CONNECT_TIMEOUT_MS (10 s), RESPONSE_TIMEOUT_MS (30 s). Zero deps.
+ * CONNECT_TIMEOUT_MS (10 s), RESPONSE_TIMEOUT_MS (30 s, consulta) e
+ * POST_RESPONSE_TIMEOUT_MS (90 s, emissão — o DEVOLUCAOINTEGRAL passa dos
+ * 30 s em produção, porque espera a autorização da Sefaz). Zero deps.
  *
  * Sintaxe mantida compatível com o Node do apt das imagens Ubuntu.
  */
@@ -68,6 +70,7 @@ function createRelay(options) {
   const allowedPaths = options.allowedPaths || DEFAULT_ALLOWED_PATHS
   const connectTimeoutMs = options.connectTimeoutMs || 10000
   const responseTimeoutMs = options.responseTimeoutMs || 30000
+  const postResponseTimeoutMs = options.postResponseTimeoutMs || 90000
   const log = options.log || console
   const tokenHash = sha256(token)
 
@@ -146,7 +149,8 @@ function createRelay(options) {
           connected = true
           clearTimeout(connectTimer)
           connectTimer = null
-          responseTimer = setTimeout(() => upstream.destroy(new Error('response timeout')), responseTimeoutMs)
+          const waitMs = method === 'POST' ? postResponseTimeoutMs : responseTimeoutMs
+          responseTimer = setTimeout(() => upstream.destroy(new Error('response timeout')), waitMs)
         })
       })
 
@@ -186,6 +190,7 @@ if (require.main === module) {
     allowedPaths,
     connectTimeoutMs: Number(process.env.CONNECT_TIMEOUT_MS) || undefined,
     responseTimeoutMs: Number(process.env.RESPONSE_TIMEOUT_MS) || undefined,
+    postResponseTimeoutMs: Number(process.env.POST_RESPONSE_TIMEOUT_MS) || undefined,
   })
   // Só localhost: quem expõe é o Caddy (TLS) na frente
   server.listen(port, '127.0.0.1', () => {

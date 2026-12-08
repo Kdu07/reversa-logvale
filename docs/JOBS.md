@@ -116,9 +116,10 @@ SELECT cron.schedule(
       url     := 'https://<PROJECT_REF>.supabase.co/functions/v1/millenium-return-invoice',
       headers := '{"Content-Type":"application/json","Authorization":"Bearer <SERVICE_ROLE_KEY>"}'::jsonb,
       body    := '{}'::jsonb,
-      -- a run leva até ~2 min; o padrão do pg_net (5 s) registraria timeout
-      -- em net._http_response a cada execução
-      timeout_milliseconds := 120000
+      -- a run leva até ~2 min e 10 s (uma emissão pode esperar ~100 s pelo
+      -- ERP); o padrão do pg_net (5 s) registraria timeout em
+      -- net._http_response a cada execução
+      timeout_milliseconds := 150000
     );
   $$
 );

@@ -13,6 +13,7 @@ const { createRelay } = require('../../infra/millenium-relay/relay.js') as {
     allowedPaths?: string[]
     connectTimeoutMs?: number
     responseTimeoutMs?: number
+    postResponseTimeoutMs?: number
     log?: Pick<Console, 'log' | 'error'>
   }) => http.Server
 }
@@ -35,7 +36,7 @@ function close(server: http.Server): Promise<void> {
 }
 
 /** ERP falso: registra o que recebeu e responde (ou não) conforme o modo. */
-function fakeErp(mode: { respond: boolean }) {
+function fakeErp(mode: { respond: boolean; delayMs?: number }) {
   const received: Received[] = []
   const server = http.createServer((req, res) => {
     let body = ''
@@ -43,8 +44,10 @@ function fakeErp(mode: { respond: boolean }) {
     req.on('end', () => {
       received.push({ method: req.method!, url: req.url!, body, auth: req.headers.authorization })
       if (!mode.respond) return // aceita a request e fica mudo
-      res.writeHead(200, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify({ 'odata.count': 0, value: [] }))
+      setTimeout(() => {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ 'odata.count': 0, value: [] }))
+      }, mode.delayMs ?? 0)
     })
   })
   return { server, received }
@@ -64,7 +67,10 @@ async function forward(
 }
 
 const servers: http.Server[] = []
-async function startRelay(target: string, opts: { responseTimeoutMs?: number } = {}) {
+async function startRelay(
+  target: string,
+  opts: { responseTimeoutMs?: number; postResponseTimeoutMs?: number } = {},
+) {
   const relay = createRelay({ token: TOKEN, target, log: silent, connectTimeoutMs: 2000, ...opts })
   servers.push(relay)
   return listen(relay)
@@ -144,7 +150,7 @@ describe('relay Millenium', () => {
     const mute = fakeErp({ respond: false })
     const mutePort = await listen(mute.server)
     try {
-      const port = await startRelay(`http://127.0.0.1:${mutePort}`, { responseTimeoutMs: 300 })
+      const port = await startRelay(`http://127.0.0.1:${mutePort}`, { postResponseTimeoutMs: 300 })
       const r = await forward(port, { 'X-Target-Method': 'POST', 'X-Target-Path': EMISSAO })
 
       // O ERP recebeu a emissão — se o relay dissesse "não chegou", a Edge
@@ -154,6 +160,28 @@ describe('relay Millenium', () => {
       expect(r.relayError).toBe('upstream_no_response')
     } finally {
       await close(mute.server)
+    }
+  })
+
+  it('a emissão (POST) espera mais que a consulta (GET) antes de desistir', async () => {
+    // O DEVOLUCAOINTEGRAL passa dos 30 s em produção (espera a Sefaz): com o
+    // mesmo teto da consulta, o relay cortava uma emissão que dava certo.
+    const slow = fakeErp({ respond: true, delayMs: 400 })
+    const slowPort = await listen(slow.server)
+    try {
+      const port = await startRelay(`http://127.0.0.1:${slowPort}`, {
+        responseTimeoutMs: 150,
+        postResponseTimeoutMs: 3000,
+      })
+      const get = await forward(port, { 'X-Target-Method': 'GET', 'X-Target-Path': CONSULTA })
+      expect(get.status).toBe(504)
+      expect(get.relayError).toBe('upstream_no_response')
+
+      const post = await forward(port, { 'X-Target-Method': 'POST', 'X-Target-Path': EMISSAO })
+      expect(post.status).toBe(200)
+      expect(post.relayError).toBeNull()
+    } finally {
+      await close(slow.server)
     }
   })
 })
